@@ -1,5 +1,5 @@
 #!/bin/sh
-# Glance Files (and Glance Agents): install, keep in step and update, for the Herdr desktop app.
+# Glance Files, Glance Agents and the Agents overview: install, keep in step and update, for the Herdr desktop app.
 #   ./sync.sh install        copy the mods into ~/.config/herdr-app (backing up what they replace),
 #                            merge keys.json, check every mod, and switch to a layout that uses them
 #   ./sync.sh save           copy the live mods from ~/.config/herdr-app back into this repo
@@ -7,7 +7,8 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
-MODS="glance-files glance-viewer glance-menu glance-tabs glance-agents"
+MODS="glance-files glance-viewer glance-menu glance-tabs glance-agents glance-overview"
+LAYOUTS="agents-overview"
 ICONS=better-icons
 ICONS_REPO=https://github.com/munza/herdr-mods.git
 # Herdr writes gpui-kit.d.ts and jsconfig.json into every mod folder itself.
@@ -19,7 +20,10 @@ install() {
   mkdir -p "$BACKUP/mods" "$APP/mods" "$APP/layouts"
   for m in $MODS; do [ -d "$APP/mods/$m" ] && cp -R "$APP/mods/$m" "$BACKUP/mods/"; done
   [ -f "$APP/keys.json" ] && cp "$APP/keys.json" "$BACKUP/"
+  for l in $LAYOUTS; do [ -f "$APP/layouts/$l.json" ] && mkdir -p "$BACKUP/layouts" && cp "$APP/layouts/$l.json" "$BACKUP/layouts/"; done
   for m in $MODS; do copy "$HERE/mods/$m" "$APP/mods/$m"; done
+  # The overview is a layout of its own; the tab bar's Overview button opens it.
+  for l in $LAYOUTS; do cp "$HERE/layouts/$l.json" "$APP/layouts/$l.json"; done
   # better-icons is munza's shared pack: an installed copy is the same pack, so it stays.
   if [ -d "$APP/mods/$ICONS" ]; then echo "$ICONS already installed: kept"; else copy "$HERE/mods/$ICONS" "$APP/mods/$ICONS"; fi
   # Merge keys: add this repo's section; never replace a key bound globally.
@@ -47,7 +51,7 @@ layout() {
   current=$(herdr-app status 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("layout",""))' 2>/dev/null || true)
   [ -n "$current" ] || { echo "Herdr isn't running: open it, then run ./sync.sh install again to set up the layout."; return; }
   if grep -q '"mod": *"glance-files"' "$APP/layouts/$current.json" 2>/dev/null; then
-    if grep -q '"mod": *"glance-agents"' "$APP/layouts/$current.json"; then echo "Layout $current already uses Glance"; return; fi
+    if grep -q '"mod": *"glance-agents"' "$APP/layouts/$current.json" && grep -q '"toast"' "$APP/layouts/$current.json"; then echo "Layout $current already uses Glance"; return; fi
     target="$current"
     cp "$APP/layouts/$current.json" "${BACKUP:-$APP/layouts}/$current.json.bak"
   else
@@ -76,10 +80,12 @@ def walk(node):
     elif isinstance(node, list):
         for v in node: walk(v)
 walk(layout)
+# Notifications as pixel cards, unless the layout already chose its own toast mod.
+layout.setdefault("toast", "glance-overview")
 open(path, "w").write(json.dumps(layout, indent=2) + "\n")
 PY
   if [ "$target" = "$current" ]; then
-    echo "Added the Agents block to layout $current."
+    echo "Added Glance Agents and the pixel notifications to layout $current."
   else
     herdr-app do layout.switch "{\"name\":\"$target\"}" >/dev/null
     echo "Switched to layout $target. Back to $current: cmd-shift-l, then $current."
@@ -89,6 +95,8 @@ PY
 save() {
   mkdir -p "$HERE/mods"
   for m in $MODS $ICONS; do copy "$APP/mods/$m" "$HERE/mods/$m"; done
+  mkdir -p "$HERE/layouts"
+  for l in $LAYOUTS; do cp "$APP/layouts/$l.json" "$HERE/layouts/$l.json"; done
   python3 -I - "$APP/keys.json" "$HERE/keys.json" <<'PY'
 import json, sys
 keys = json.load(open(sys.argv[1]))

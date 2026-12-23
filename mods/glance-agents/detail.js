@@ -42,7 +42,6 @@ export class Detail {
     this.now = Date.now();
     this.open = new Set();
     this.fresh = new Set();
-    this.tab = "activity";
     this.limit = PAGE;
     this.steps = null;     // null until the first read
     this.log = null;
@@ -66,7 +65,7 @@ export class Detail {
     if (!first) for (const s of steps) if (!known.has(s.id)) this.fresh.add(s.id);
     cx.notify();
     if (this.fresh.size) cx.timer.after(40, cx => { this.fresh.clear(); cx.notify(); });
-    if (follow && this.tab === "activity" && !checking()) this.settle(cx);
+    if (follow && !checking()) this.settle(cx);
   }
 
   // Scrolls to the newest step once layout has caught up (a hidden panel lays out late).
@@ -190,46 +189,6 @@ export class Detail {
       .when(busy, el => el.child(this.spinner(t, 11))).child(div().flex_1().min_w(0).child(text));
   }
 
-  // Every file the steps changed, merged per file and grouped per folder.
-  changes() {
-    const files = new Map();
-    for (const s of this.steps ?? []) {
-      if ((s.tool !== "Edit" && s.tool !== "Write") || s.running || s.res === "error") continue;
-      const f = files.get(s.text) ?? { path: s.text, add: 0, del: 0, diffs: [], created: Boolean(s.created) };
-      f.add += Number((s.res ?? "").match(/\+(\d+)/)?.[1] ?? 0);
-      f.del += Number((s.res ?? "").match(/−(\d+)/)?.[1] ?? 0);
-      if (f.diffs.length) f.diffs.push("⋯");
-      f.diffs.push(...(s.diff ?? []));
-      files.set(s.text, f);
-    }
-    return [...files.values()].sort((a, b) => a.path.localeCompare(b.path));
-  }
-
-  files(t) {
-    const list = this.changes();
-    if (!list.length) return this.note(t, "No files changed yet");
-    const mono = this.mono();
-    const add = list.reduce((n, f) => n + f.add, 0), del = list.reduce((n, f) => n + f.del, 0);
-    const out = [h_flex().px(10).py(6).gap(8).text_size(10.5).text_color(t.dim)
-      .child(div().flex_1().child(`${list.length} files`)).child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`−${del}`))];
-    let dir = null;
-    for (const f of list) {
-      const i = f.path.lastIndexOf("/"), d = i < 0 ? "" : f.path.slice(0, i), name = f.path.slice(i + 1);
-      if (d !== dir) { dir = d; out.push(div().px(10).pt(6).pb(2).truncate().text_size(10).text_color(t.dim).when(Boolean(mono), el => el.font_family(mono)).child(d ? `${d}/` : "./")); }
-      const open = this.open.has(`f:${f.path}`);
-      out.push(v_flex().px(6)
-        .child(h_flex().id(`f-${f.path}`).h(22).px(6).gap(8).items_center().rounded(5).cursor_pointer().hover(h => h.bg(t.hover))
-          .on_click((_e, cx) => this.toggle(`f:${f.path}`, cx))
-          .child(div().size(6).flex_none().rounded(3).bg(f.created ? t.ansi2 : t.ansi3))
-          .child(div().flex_1().min_w(0).truncate().text_size(11.5).when(Boolean(mono), el => el.font_family(mono)).child(name))
-          .when(f.add > 0, el => el.child(div().text_size(10).text_color(t.ansi2).child(`+${f.add}`)))
-          .when(f.del > 0, el => el.child(div().text_size(10).text_color(t.ansi1).child(`−${f.del}`)))
-          .child(svg(`${DIR}/${open ? "chevron-down" : "chevron-right"}.svg`).size(11).flex_none().text_color(t.dim)))
-        .when(open, el => el.child(div().pl(14).child(this.block(t, f.diffs.slice(0, 80), true)))));
-    }
-    return v_flex().id("files-list").flex_1().min_h(0).overflow_y_scrollbar().pb(6).bg(t.background).children(out);
-  }
-
   lounge(t) {
     const items = this.d.items ?? [];
     if (!items.length) return this.note(t, "No subagent has finished in this session yet");
@@ -239,17 +198,6 @@ export class Detail {
         .child(image(`${DIR}/office/person-${s.look}.svg`).w(20).h(17.5).flex_none())
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).child(s.title))
         .child(div().flex_none().text_size(10).text_color(t.dim).child(`${ago(Math.max(0, Math.floor((this.now - s.end) / 1000)))}${s.tokens ? ` · ${fmtTok(s.tokens)}` : ""}`))));
-  }
-
-  tabs(t) {
-    const tab = (id, label, n) => h_flex().id(`tab-${id}`).h(26).px(4).gap(6).items_center().cursor_pointer()
-      .border_b(2).border_color(this.tab === id ? (t.accent ?? t.working) : tint(t.border, "00"))
-      .text_size(11.5).text_color(this.tab === id ? t.foreground : t.muted).hover(h => h.text_color(t.foreground))
-      .on_click((_e, cx) => { this.tab = id; cx.notify(); if (id === "activity") cx.timer.after(40, () => this.toEnd()); })
-      .child(label).when(n != null, el => el.child(div().px(5).rounded(4).bg(t.hover).text_size(10).text_color(t.dim).child(String(n))));
-    return h_flex().flex_none().px(10).gap(14).border_b(1).border_color(t.border)
-      .child(tab("activity", "Activity", this.steps?.length ?? null))
-      .child(tab("files", "Files changed", this.steps ? this.changes().length : null));
   }
 
   render() {
@@ -291,6 +239,6 @@ export class Detail {
         .when(!d.ended, el => el.child(div().px(8).text_color(t.ansi2).child(step(2) ? " " : "▍"))));
     }
     if (this.steps == null) return card.child(this.note(t, this.error ?? "Reading the transcript…", !this.error));
-    return card.child(this.tabs(t)).child(this.tab === "files" ? this.files(t) : this.timeline(t));
+    return card.child(this.timeline(t));
   }
 }

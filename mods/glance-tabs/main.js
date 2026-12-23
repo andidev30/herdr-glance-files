@@ -57,6 +57,10 @@ function mix(background, foreground, weight) {
 }
 
 // The focused agent's subagents and background shells still running (its terminal's records).
+function needsYou() {
+  return terminals().filter(t => t.state === "live" && t.status === "blocked").length;
+}
+
 function runningHelpers() {
   const f = focused(), address = f?.agent ?? f?.terminal;
   const t = address ? terminals().find(x => x.address === address) : null;
@@ -408,6 +412,13 @@ export default class Tabs extends View {
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         // glance-agents: how many subagents and background shells the focused agent still runs.
         .when(panelIcons, el => el.child(panelButton("glance-agents", "Agents", "mods/glance-agents/robot.svg", runningHelpers())))
+        // glance-overview: every computer's agents as a pixel city, in a layout of its own. The badge counts who needs you.
+        .when(panelIcons, el => el.child(h_flex().id("open-overview").h(28).px(9).gap(6).flex_none().items_center().rounded(7)
+          .accessibility_label("Overview").when(!panelLabels, el => el.tooltip("Every computer's agents"))
+          .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
+          .on_click(() => { setShared("glance-overview:from", shared("layout")); run("layout.switch", { name: "agents-overview" }); })
+          .child(svg("mods/glance-overview/building.svg").size(14)).when(panelLabels, el => el.child("Overview"))
+          .when(needsYou() > 0, el => el.child(div().px(5).h(16).flex().items_center().rounded(8).text_size(10.5).font_medium().text_color(t.blocked ?? "#6aa8ff").bg((t.blocked ?? "#6aa8ff").length === 7 ? (t.blocked ?? "#6aa8ff") + "26" : t.blocked).child(String(needsYou()))))))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))

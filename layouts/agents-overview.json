@@ -1,0 +1,33 @@
+{
+  "id": "root",
+  "type": "column",
+  "toast": "glance-overview",
+  "titlebar": "none",
+  "traffic_lights": [
+    16,
+    18
+  ],
+  "children": [
+    {
+      "id": "overview-top",
+      "type": "block",
+      "size": {
+        "px": 46
+      },
+      "window_drag": true,
+      "content": {
+        "mod": "glance-overview",
+        "props": {
+          "part": "top"
+        }
+      }
+    },
+    {
+      "id": "overview",
+      "type": "block",
+      "content": {
+        "mod": "glance-overview"
+      }
+    }
+  ]
+}

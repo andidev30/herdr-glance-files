@@ -198,8 +198,7 @@ Top to bottom:
 - A 10px divider. Dragging it sets the desks' height, between 24px and what leaves the card 140px; a double-click resets it.
 - The card for whoever is selected:
   - a one-line header: avatar, title, type, status pill, elapsed time and context tokens;
-  - **Activity:** a timeline, with consecutive Read, Grep and Glob calls folded into one row and "Show 40 earlier" paging;
-  - **Files changed:** files merged per path and grouped per folder, with their diffs;
+  - its activity, with no tabs: a timeline, with consecutive Read, Grep and Glob calls folded into one row and "Show 40 earlier" paging (edits show their diffs there);
   - for a shell: its command and log;
   - for the lounge: everyone who finished.
 
@@ -219,4 +218,46 @@ Top to bottom:
 **Motion.** `motion.js` holds `{on, tick}`. A 250ms timer advances `tick` only while `on`; `on` means someone works and `window().active`. Every moving piece derives its pose from `step(n)`. Avoid `.loop()`: a single smooth loop makes Herdr redraw the window at 60 fps (measured ~28% CPU, against ~21% stepped and ~13% still). Walking between places uses `transition("left"/"top")` once per move.
 
 **Done when** `herdr-app check` passes for `glance-agents`, and a running subagent shows at a desk within 3s, then walks to the sofa when its meta says `finished`.
+
+## Agents overview
+
+**What you see.** `layouts/agents-overview.json` has two blocks. The first is a 46px window-drag bar (`glance-overview`, props `{part: "top"}`) with the title, counts, Switch and + New agent. The second is the overview (`glance-overview`). All colours are fixed (night), not theme names. The font is Silkscreen from the mod's `fonts/`.
+- Left, scrolling:
+  - the Needs you strip, with one chip per blocked agent;
+  - the scene: a sky of seven stepped bands, stars, a moon, and buildings in a wrapping row on a road.
+- A building: a neon sign (machine name, or `host` from `hc machine ls`) with its address and an antenna, then a facade in its colour.
+  - Rooms sit in a wrapping row: one per `cwd`.
+  - A room has a name plate, a path and a window. Inside are the teams, then a counter of shells.
+- A team: one agent terminal with its working subagents (records `a…` in state `working`). The label reads "app · N subagents · M done" and the rug is in the app's colour.
+- People are 24×24 cells of plain divs (`pixels.js`). Hair, skin, clothes, accessories and desk props are picked by a hash of the id. Their state shows on the monitor and the mouth: working, needs or idle.
+- Right, 472px wide: the selected agent, subagent or shell.
+
+**Data.**
+- Agents come from `terminals()` with `agent` or `report.app`; buildings from `machines()` plus any machine in an address.
+- Every 3s, for each machine with Claude Code agents, `probe.py many pid:b1+b2,…` runs there. It returns `{name, cwd, step, ask, subs, shells:[{id, command, title, url}]}`.
+  - `model` is the last reply's model, `ctx` its tokens (input, cache and output) and `window` 1M when `~/.claude/settings.json`'s `model` has `[1m]` or ctx is over 200k, else 200k. Only that key of the settings is read.
+  - `ask` is the last tool call without a result: AskUserQuestion's first question with its options, or a command to allow.
+  - `url` is the last `http://localhost|127.0.0.1|0.0.0.0|[::1]` in the shell's output.
+- The selected one also polls `steps` (the whole timeline) or `shell` (14 log lines) every 2.5s. Steps go to `activity.js`, a copy of `glance-agents/detail.js` (a mod can't import from another mod's folder; keep the two in step), drawn with the night palette passed in theme names.
+
+**Actions.**
+- Answering: option i is `hc keys <addr> down×i enter`. Permission requests use Yes / Yes, don't ask again / No.
+- Claude Code doesn't write a pending question to its transcript, so for the selected agent `prompt.js` reads its screen (`hc read`, every second while it asks): the tab line (`Ask  Color ✔   Size   Submit`), the question or the summary, numbered choices (`[✔]` boxes when several are allowed), the `❯` cursor and a `Next`/`Submit` line. A click moves the cursor there with up/down, then Space ticks a box or Enter picks. Several questions end on a summary with Submit answers. Back is `left`. Your own answer: move to the last choice, `ctrl+u` if it holds words from before, then `hc send --force` (hc won't type into a blocked agent without it); under ticked boxes that ticks it and moves to Next. Mods have no `setTimeout`: waits between key presses are `exec("sleep")`.
+- Messaging: `hc send <addr> <text>`. While it works, the text is queued in `shared("glance-overview:queue")` and a detached `sh` loop polls `hc get <addr> --json` every 2s, then sends it once the status is idle or done (one loop per agent, restarted with the combined text). Stop is `hc keys <addr> esc`. While it asks, first move to the last ("type something else") choice; for a permission request, pick No first.
+- Switch: `layout.switch` back to `shared("glance-overview:from")`, the last other layout shown.
+- The bubble over a person is one short word (Bash, Read, Edit…), never a path.
+- New agent: `space.new {folder, argv: knownAgents()[k].run, machine, task, focus: false}`.
+- New terminal: `hc run --bg --no-parent --no-notify --label glance.room=1 --cwd <folder> [--on <machine>]`. Terminals with that label show in their room. A click opens `openOverlay({kind: "window", at, width, height, layout: column[block mod part "termhead" 44px, block {terminal}]})` over the panel. The window's layout nodes must have no ids, or it doesn't show.
+
+**A shell's page.** A shell whose output has a localhost URL shows it with Copy URL (`pbcopy`).
+
+**Slash commands.** `probe.py commands <cwd>` lists `commands/*.md` and `skills/*/SKILL.md` (frontmatter name and description) of the project's and the user's `.claude`, synced skills (as `anthropic-skills:`), and enabled plugins (`plugin:name`, user scope or installed for that folder). The overview adds Claude Code's built-in commands and filters on the typed `/word`: names starting with it first, then names or descriptions holding it. In transcripts, a record with `rowSource: "local"` or `<local-command-stdout>` is Claude Code's own output, and `<command-name>` is the command you typed.
+
+**Ports.** `ports.js` runs `ss -ltnpH` on that machine (only sockets with a process, so only its user's), takes a name and `ps -o args=` per pid, and drops Claude Code's and VS Code Server's. Forward: the first free local port from the same number (`nc -z`), then `nohup ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L <local>:127.0.0.1:<port> [-p P] user@host &` from `hc machine ls`'s `ssh://` target. Its pid is kept in shared state; `kill -0` every poll drops forwards whose ssh ended.
+
+**Watch out.**
+- GPUI's `bg()` takes a colour, not a gradient: the sky and the room light are stepped bands.
+- `exec` waits for every inherited output to close, so the queue's waiter is started with `nohup … </dev/null >/dev/null 2>&1 &`.
+
+**Done when** `herdr-app check` passes for `glance-overview`. The Overview button opens the layout. A Claude Code agent asking a question shows its choices, and a click answers it.
 

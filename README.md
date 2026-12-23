@@ -1,9 +1,10 @@
 # Glance: Files and Agents for Herdr
 
-Two panels for the [Herdr](https://herdr.dev) desktop app, on the tab bar's right:
+Two panels and an overview for the [Herdr](https://herdr.dev) desktop app, on the tab bar's right:
 
 - **Glance Files:** a Files panel that feels like VS Code's explorer. The tree shows Material Icon Theme icons and git marks. A click opens the file in a preview tab, which the next click reuses. Files on another machine can be edited and saved too.
 - **Glance Agents:** the focused Claude Code agent as a small pixel-art office, with its subagents at desks and its background shells as terminals. Click anyone to see what they're doing.
+- **Agents overview:** every computer Herdr is connected to, as a pixel city at night, in a layout of its own. Answer an agent's question, send it a message, or watch the page a dev server serves.
 
 What changed and when: [CHANGELOG.md](CHANGELOG.md).
 
@@ -45,6 +46,26 @@ An **Agents** button beside Files and Changes opens a small pixel-art office for
 
 It needs `python3` on the machine where Claude Code runs.
 
+## Agents overview
+
+The **Overview** button on the tab bar opens a layout of its own. Its badge counts the agents waiting for you.
+
+- **A building for each computer**, with its name in neon. An offline one has its lights off.
+- **A room for each folder.** Each agent sits at a desk with its subagents beside it, on a rug in its app's color (Claude Code, Codex, Pi…). Background shells sit on the counter below.
+- **New agent:** + New (top right, or on a room) lists what Herdr's own New menu lists: Terminal, the agents installed on that machine, and two that aren't (greyed out). A new agent shows in its room at once and is selected. One that hasn't reported to Herdr yet, such as Codex waiting for you to sign in, opens as its live terminal.
+- **Needs you:** agents waiting for an answer are listed at the top.
+  - A Claude Code question shows with its choices, and a click answers it in the agent's terminal. Several questions come one at a time, with a tab for each, as in the terminal: tick boxes where it allows several answers, then Next, and Submit at the end. **< Back** goes to the question before; your earlier answer is marked. The last choice opens a box for your own answer (what you type in the message box goes there too), and a permission's "No, and tell Claude…" does the same. The card follows the agent's screen (`hc read`, once a second while it asks), so it always matches what the terminal shows.
+  - A permission request shows its command, with Yes / Yes, don't ask again / No.
+- **Click anyone** to see their activity, as in the Agents panel: every step with its output and diffs. Under its name: the model, how full its context is (tokens of the model's window: 1M when your Claude Code model setting ends in `[1m]`, else 200k), and **Compact**, which sends `/compact` (queued while it works). Its latest reply opens in full; earlier long ones show their start and a Show more. Drag across what it said or a step's output to select it, then **Copy selection** (above the steps) puts it on the clipboard. You can also message a main agent in a multi-line box: the text is typed into its terminal (`hc send`). Enter sends and Shift+Enter starts a new line. Typing `/` lists Claude Code's commands as you type, with that agent's skills and plugin commands (from its machine and folder): Up and Down choose, Tab or Enter fills it in, Esc closes the list. A slash command's own output shows in the activity as **Cmd**. While it works, Enter queues the message: a small process waits until the agent is done, then sends it, even if you leave the overview. Ctrl+Enter sends now, and the Send button becomes **Stop** (Esc in its terminal). **End agent** (click twice) ends it with its subagents and shells. While it asks, what you type goes in as "something else". Paste an image (Cmd-V) into the box to send it along: it's copied beside the agent (`hc put`) and its path goes in the message.
+- **A shell's page:** a shell that serves a page (`localhost:3000` in its output) shows that address, with **Copy URL**. On another machine it's that machine's localhost: **Forward** brings it to this Mac.
+- **Ports, as in VS Code:** **Ports** on another machine's sign lists the ports your processes listen on there (Docker's and the system's are left out), each with **Forward**. A forwarded port opens on this Mac as `localhost:<port>` (the next free number if that one is taken), only for you: it's `ssh -N -L` with your ssh key, nothing is opened to the network. Open, Copy and Stop sit beside it, and any other port can be forwarded by number. Forwards keep running until you stop them.
+- **New agent:** pick a building, an agent that's installed there, a folder and a first task. It starts in a new space and walks into that room. Each room's **+ New** opens it with that computer and folder filled in. Pick **Terminal** instead of an agent for a plain shell: it shows as a terminal on that room's counter, and a click opens it, live, over the right panel (End stops it).
+- **Switch** returns to the layout you came from.
+- **Resize:** drag the bar between the city and the panel (double-click it for the default width); it's remembered. The message box grows as you type.
+- **Pixel notifications:** Herdr's toasts in the bottom corner (an agent finished, an agent needs you) become small night-city cards. Each card shows that agent's face, a "Done!" or "Needs you" tag, and its folder and computer. A click goes to the agent. They stack at the bottom left (once the overview has been opened, so it knows the window's size; until then they stay at Herdr's bottom right). The layout's `"toast": "glance-overview"` turns them on.
+
+It reuses `glance-agents`' `probe.py`.
+
 ## Install
 
 Ask your agent:
@@ -65,6 +86,8 @@ To do it by hand:
 2. Merge `keys.json` into yours.
 3. In a clone of your layout, change `"mod": "files"` to `"glance-files"` and `"mod": "sheet-tabs"` to `"glance-tabs"`.
 4. In the stack that holds the Files block, add `{"id": "glance-agents", "type": "block", "content": {"mod": "glance-agents", "props": {"bare": true}}}`.
+5. Copy `layouts/agents-overview.json` to `~/.config/herdr-app/layouts/`.
+6. For the pixel notifications, add `"toast": "glance-overview"` at the top of your layout.
 
 ## Updating the icons
 
@@ -81,6 +104,7 @@ To do it by hand:
 | `glance-files` | `sh`, `git status` and `git rev-parse` (here or on the space's machine), and `open` on Cmd-click | none | nothing |
 | `glance-menu` | `open` / `open -R` | none | nothing |
 | `glance-agents` | `python3 -c` with its `probe.py` (here or on the agent's machine) every few seconds while the panel is shown. It only reads: `~/.claude/sessions`, the session's transcripts under `~/.claude/projects`, and the shell output files Claude Code writes under `/tmp/claude-<uid>` | none | nothing |
+| `glance-overview` | `python3 -c` with `glance-agents`' `probe.py` (on each machine with a Claude Code agent) every 3 seconds while the overview is shown, reading what that row says plus pending questions; `hc read` once a second while the selected agent asks, to show its prompt; `hc keys` / `hc send` when you answer or send a message; `probe.py commands` once a minute per agent folder while you type `/` (it reads the skill and command files' names and descriptions); `ss` and `ps` on another machine when you open its Ports; `ssh -N -L` for each forwarded port, and `nc -z` to find a free local port; `ps` to find a queued message's waiter; `pbcopy` for Copy URL and Copy selection | a small `sh` waiter per agent with queued messages, which ends once it sends them; one `ssh` per forwarded port, until you stop it | pasted images under `~/.config/herdr-app/data/glance-overview/`, removed after a day |
 | `glance-viewer` | `hc exec --on <machine> -i` to save remote files, and `pbcopy` as a clipboard fallback | none | the file you save; a temporary copy under `~/.config/herdr-app/data/glance-viewer/`, removed after each remote save |
 
 `glance-tabs` and `better-icons` run no programs.
@@ -94,6 +118,7 @@ The remote save stages the text beside the file (`mktemp`), then copies it over 
 - **[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT):** the icons. See `mods/better-icons/LICENSE-material-icon-theme.txt`.
 - **[haowjy/herdr-file-viewer](https://github.com/haowjy/herdr-file-viewer):** the idea of saving remote files through `hc exec -i`, rewritten here in plain `sh`.
 - **Herdr's shipped `sheet-tabs` 0.1.21:** `glance-tabs` is a clone of it.
-- **[Lucide](https://lucide.dev) (ISC):** the robot icon on the Agents button. The office's pixel art is drawn for this repo.
+- **[Lucide](https://lucide.dev) (ISC):** the robot icon on the Agents button and the building icon on the Overview button. The office's and the city's pixel art is drawn for this repo.
+- **[Silkscreen](https://github.com/googlefonts/silkscreen) (OFL-1.1):** the overview's pixel font, bundled in `mods/glance-overview/fonts/` with its license.
 
 Built and used with Herdr 0.1.21 on macOS. MIT, see [LICENSE](LICENSE).

@@ -3,7 +3,8 @@
 #   summary <pid> <shell ids,>   the session, its subagents and the given background shells
 #   steps   <pid> <main|agentId> one agent's timeline
 #   shell   <pid> <shellId>      a background shell's command and the end of its output
-import glob, json, os, sys
+#   many    <pid:shellId+shellId,...>  a short summary of several sessions at once (the overview)
+import glob, json, os, re, sys
 from datetime import datetime
 
 HOME = os.path.expanduser("~")
@@ -211,6 +212,19 @@ def parse(lines, cwd, main):
         if t == "user":
             if isinstance(c, str):
                 s = c.strip()
+                # A slash command you typed, and what Claude Code printed for it.
+                if s.startswith("<command-name>"):
+                    m = re.search(r"<command-name>(.*?)</command-name>", s, re.S)
+                    g = re.search(r"<command-args>(.*?)</command-args>", s, re.S)
+                    if m:
+                        steps.append({"id": d.get("uuid"), "tool": "Task", "text": (m.group(1).strip() + " " + (g.group(1).strip() if g else "")).strip()[:1200], "at": at, "from": "From you" if main else None})
+                    continue
+                o = re.search(r"<local-command-std(?:out|err)>(.*?)</local-command-std(?:out|err)>", s, re.S)
+                if o or d.get("rowSource") == "local":
+                    s = (o.group(1) if o else s).strip()
+                    if s:
+                        steps.append({"id": d.get("uuid"), "tool": "Cmd", "text": s[:1200], "at": at})
+                    continue
                 if s and not s.startswith(("<", "Caveat:", "This session is being continued")):
                     steps.append({"id": d.get("uuid"), "tool": "Task", "text": s[:1200], "at": at, "from": "From you" if main else None})
                 continue
@@ -269,6 +283,28 @@ def usage(lines, path=None):
         if u:
             return sum(u.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     return 0
+
+
+def model_info(lines, path=None):
+    """The model of the last reply, its context now (tokens sent with it plus its
+    reply), and the window: 1M when the configured model says [1m] or it already
+    holds more than 200k, else 200k."""
+    if path and not any(d.get("type") == "assistant" for d in lines):
+        lines = tail_lines(path, 1024 * 1024)
+    for d in reversed(lines):
+        m = d.get("message") or {}
+        u = m.get("usage") if d.get("type") == "assistant" else None
+        if not u or m.get("model") in (None, "<synthetic>"):
+            continue
+        ctx = sum(u.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        wide = ctx > 200_000
+        try:
+            # Only the "model" key of the settings is read.
+            wide = wide or "[1m]" in str(json.load(open(os.path.join(CLAUDE, "settings.json"))).get("model") or "")
+        except Exception:
+            pass
+        return {"model": m.get("model"), "ctx": ctx, "window": 1_000_000 if wide else 200_000}
+    return None
 
 
 def last_step(lines, cwd):
@@ -367,7 +403,159 @@ def find_shell(s, sid):
     return info
 
 
+URL = None
+
+
+def shell_url(path):
+    """The last local address a shell printed (a dev server), or None."""
+    global URL
+    import re
+    if URL is None:
+        URL = (re.compile(r"\x1b\[[0-9;?]*[A-Za-z]"), re.compile(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?[^\s\"'<>)\]]*"))
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            end = f.tell()
+            f.seek(max(0, end - 16 * 1024))
+            text = URL[0].sub("", f.read().decode("utf-8", "replace"))
+    except (OSError, TypeError):
+        return None
+    hits = URL[1].findall(text)
+    return hits[-1].rstrip(".,;") if hits else None
+
+
+def pending(lines, cwd):
+    """The tool call still waiting for its result: a question, or a command to allow."""
+    done = set()
+    for d in reversed(lines):
+        content = (d.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for x in content:
+            if not isinstance(x, dict):
+                continue
+            if x.get("type") == "tool_result":
+                done.add(x.get("tool_use_id"))
+        if d.get("type") != "assistant":
+            continue
+        for x in reversed(content):
+            if not (isinstance(x, dict) and x.get("type") == "tool_use") or x.get("id") in done:
+                continue
+            inp = x.get("input") if isinstance(x.get("input"), dict) else {}
+            if x.get("name") == "AskUserQuestion":
+                qs = inp.get("questions") or []
+                q = qs[0] if qs else {}
+                return {"kind": "question", "text": q.get("question") or "", "multi": bool(q.get("multiSelect")), "more": max(0, len(qs) - 1),
+                        "options": [{"label": o.get("label", ""), "desc": o.get("description", "")} for o in (q.get("options") or [])][:6]}
+            name = x.get("name", "")
+            cmd = inp.get("command") if isinstance(inp.get("command"), str) else label(name, inp, cwd)
+            return {"kind": "permission", "tool": short(name), "text": inp.get("description") or f"Allow {short(name)}?", "cmd": (cmd or "")[:400]}
+        return None
+    return None
+
+
+def overview(spec):
+    res = {}
+    for item in spec.split(","):
+        pid, _, ids = item.partition(":")
+        if not pid:
+            continue
+        try:
+            s = json.load(open(os.path.join(CLAUDE, "sessions", f"{pid}.json")))
+        except Exception:
+            continue
+        sid = s.get("sessionId")
+        found = glob.glob(os.path.join(CLAUDE, "projects", "*", f"{sid}.jsonl"))
+        s["transcript"] = found[0] if found else None
+        s["base"] = found[0][:-6] if found else None
+        cwd = s.get("cwd")
+        tl = tail_lines(s["transcript"], 256 * 1024) if s.get("transcript") else []
+        subs = []
+        for x in subagents(s, None):
+            subs.append({k: x[k] for k in ("id", "title", "type", "finished", "end", "step")})
+        shells = []
+        for x in ids.split("+"):
+            if x:
+                info = find_shell(s, x)
+                info["url"] = shell_url(info.get("path"))
+                info.pop("path", None)
+                shells.append(info)
+        res[pid] = {"name": s.get("name"), "cwd": cwd, "step": last_step(tl, cwd), "ask": pending(tl, cwd), "subs": subs, "shells": shells,
+                    "model": model_info(tl, s.get("transcript"))}
+    out(res)
+
+
+def front(path):
+    """A command or skill file's frontmatter name and description."""
+    name = desc = None
+    try:
+        with open(path, errors="ignore") as f:
+            head = f.read(4096)
+    except OSError:
+        return None, None
+    if head.startswith("---"):
+        for line in head.split("\n")[1:]:
+            if line.strip() == "---":
+                break
+            k, _, v = line.partition(":")
+            v = v.strip().strip('"').strip("'")
+            if k.strip() == "name":
+                name = v
+            elif k.strip() == "description":
+                desc = v
+    return name, desc
+
+
+def commands(cwd):
+    """Slash commands this agent knows besides the built-in ones: commands and
+    skills of the user, of the project and of enabled plugins."""
+    out, seen = [], set()
+
+    def add(name, desc, kind):
+        if name and name not in seen:
+            seen.add(name)
+            out.append({"name": name, "desc": (desc or "")[:160], "kind": kind})
+
+    def cmd_dir(base, prefix, kind):
+        for path in sorted(glob.glob(os.path.join(base, "**", "*.md"), recursive=True)):
+            rel = os.path.relpath(path, base)[:-3].replace(os.sep, ":")
+            add(prefix + rel, front(path)[1], kind)
+
+    def skill_dir(base, prefix, kind):
+        for path in sorted(glob.glob(os.path.join(base, "*", "SKILL.md"))):
+            name, desc = front(path)
+            add(prefix + (name or os.path.basename(os.path.dirname(path))), desc, kind)
+
+    for root, kind in ((os.path.join(cwd or "", ".claude"), "project"), (CLAUDE, "user")):
+        if cwd or kind == "user":
+            cmd_dir(os.path.join(root, "commands"), "", kind)
+            skill_dir(os.path.join(root, "skills"), "", kind)
+    for d in sorted(glob.glob(os.path.join(CLAUDE, "skills", "synced", "*"))):
+        skill_dir(d, "anthropic-skills:", "skill")
+    try:
+        enabled = json.load(open(os.path.join(CLAUDE, "settings.json"))).get("enabledPlugins") or {}
+        installed = json.load(open(os.path.join(CLAUDE, "plugins", "installed_plugins.json"))).get("plugins") or {}
+    except Exception:
+        enabled, installed = {}, {}
+    for key, on in enabled.items():
+        if not on:
+            continue
+        here = [e for e in installed.get(key, []) if e.get("scope") == "user" or e.get("projectPath") == cwd]
+        if not here:
+            continue
+        path, plugin = here[-1].get("installPath") or "", key.split("@")[0]
+        cmd_dir(os.path.join(path, "commands"), plugin + ":", "plugin")
+        skill_dir(os.path.join(path, "skills"), plugin + ":", "plugin")
+    out.sort(key=lambda x: x["name"])
+    return out
+
+
 def main():
+    if sys.argv[1] == "commands":
+        out(commands(sys.argv[2] if len(sys.argv) > 2 else ""))
+        return
+    if sys.argv[1] == "many":
+        overview(sys.argv[2] if len(sys.argv) > 2 else "")
     mode, pid = sys.argv[1], sys.argv[2]
     arg = sys.argv[3] if len(sys.argv) > 3 else ""
     s = session(pid)
