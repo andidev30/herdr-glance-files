@@ -1,0 +1,7 @@
+{
+  "mod:glance-viewer": {
+    "cmd-s": "glance-viewer.save",
+    "cmd-shift-v": "glance-viewer.preview",
+    "ctrl-w": "glance-viewer.close"
+  }
+}

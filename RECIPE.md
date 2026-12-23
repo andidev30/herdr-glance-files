@@ -1,0 +1,186 @@
+# Glance Files
+
+A Files panel that works like VS Code's explorer. The focused pane's folder is a tree you expand one folder at a time. Every row has a full-colour Material Icon Theme icon, and changed files carry a git letter. A single click opens the file in a preview tab: its name is slanted, and the next single click shows another file in the same tab. A double-click, switching to Edit or typing keeps the tab. Files open read-first: code colored with line numbers, Markdown rendered with its frontmatter as a properties card. Edit and `cmd-s` save, also for files on another Herdr machine. Right-click a row for a small menu of open, reveal, copy-path and new-terminal actions.
+
+![Glance Files](preview.png)
+
+## What you see
+
+Four mods and one icon pack: `glance-files` (the panel), `glance-menu` (the right-click popup), `glance-viewer` (the file tab), `glance-tabs` (the tab bar, slanting preview tabs) and `better-icons` (munza's Material Icon Theme pack, bundled unchanged). All colors are `theme()` names, so everything follows the user's theme.
+
+**Files panel (`glance-files`)**, top to bottom:
+
+- The panel fills its block. With props `{ bare: true }` (Herdr 0.1.21 stacks Files with Changes in one panel and passes it), it has no box of its own. Otherwise it is rounded 10px with a 1px `border` and a `background` fill. Text is 13.5px `foreground`.
+- Header, 32px high when bare (42px otherwise, with a 1px `border` line at the bottom), 14px side padding, 8px gap:
+  - "Files": medium weight at 12.5px when bare, semibold otherwise.
+  - The tree's root folder name (last path segment), `dim`, right-aligned, truncated.
+  - An eye button: 24×24px, rounded 6px, `hover` background on hover. The 14px icon is `eye.svg` in `muted` when dotfiles show, or `eye-off.svg` in `dim` when they are hidden.
+- The tree scrolls vertically, with 6px padding. Each row:
+  - 30px high, rounded 7px, `hover` background on hover.
+  - Left padding 8px + 16px per depth level, right padding 8px, 8px gap.
+  - A 12px chevron in `dim` (`chevron-right.svg` closed, `chevron-down.svg` open). Files get a 12px empty spacer instead.
+  - A 16px full-colour icon from `better-icons` (`image()`, not `svg()`). An open folder uses its open icon; a light theme uses the pack's light icons. Without `better-icons`, a 15px `folder.svg` / `file.svg` tinted by type from the theme's ANSI colors.
+  - The name, truncated. Names starting with `.` are `muted`.
+  - Changed files get an 11px git letter at the right: `A` (added or untracked) in `ansi2`, `D` and `U` in `ansi1`, `M` in `blocked`.
+  - A file row has a `selected` background while the focused tab shows that file.
+- Folders sort first, then names by `localeCompare`. `.git` is never listed.
+- With no rows, one 12px `dim` line: "Loading files…", "No folder", "Only hidden files", "No files" or the error text. When a limit is hit, an 11px `dim` line reads "File list limited to 500 entries per folder and 5,000 total".
+
+**Right-click menu (`glance-menu`)**, a pointer popup 230px wide:
+
+- 5px padding, `popover` background, 12.8px text. Item rows are 31px high, 8px side padding, 9px gap, rounded 7px, each holding a 14px `muted` icon and a truncated label. The keyboard-highlighted row is `selected`, the hovered one `hover`. Separators are 1px `border` lines with 7px side and 4px vertical margins.
+- Items, in order (icons from Herdr's shipped `workspace-chrome`):
+  1. "Expand" / "Collapse" for a folder; "Open" for a file.
+  2. "Open with default app" (local only).
+  3. "Reveal in Finder" (local only).
+  4. Separator.
+  5. "Copy path", "Copy relative path", "Copy name".
+  6. Separator.
+  7. "New terminal here" (folder) or "New terminal in its folder" (file).
+- Height is `rows × 31 + 2 × 9 + 10`: 245px for a local file, 214px for a local folder, 183px on another machine.
+
+**File tab (`glance-viewer`)**: a Herdr tab named after the file, holding one `glance-viewer` pane whose header also shows the file name. Top to bottom:
+
+- Header, 34px high, 12px side padding, 8px gap, 1px `border` bottom line, 12px text:
+  - The file's 16px `better-icons` icon.
+  - The file name at 13px:
+    - A preview tab: slanted (`.SystemUIFont` italic, since Herdr's UI font Geist has no italic), normal weight, `muted`, with a tooltip.
+    - A kept tab: semibold `foreground`.
+    - With unsaved edits: "● name" in `blocked`.
+  - The file's folder in `dim`, truncated: `~` for home, `machine:/folder` on another machine.
+  - Status and buttons at the right. Buttons are 22px high, 8px side padding, rounded 5px, 1px `input` border.
+- Body, one of:
+  - A 12px-padded `dim` message: "Loading file…", "This file is no longer available", "Binary file · no text preview", or "Cannot open this file (binary, over 1 MiB, or unreadable)".
+  - **The Markdown preview:** 28px side and 20px vertical padding, 14px text, content at most 920px wide and centered.
+    - YAML frontmatter is cut off the top and drawn first as a properties card: 14px/10px padding, rounded 8px, 1px `border`, 12.5px text, one row per top-level key.
+    - Each key is 104px wide in `ansi4`, medium weight; its value wraps.
+    - `- item` lists, `[a, b]` lists and nested `key: value` maps become chips (7px/1px padding, rounded 5px, `hover` fill).
+    - The rest renders with `TextView.markdown`, selectable.
+  - **The code preview (`codeview.js`):**
+    - Its own viewport with 20px rows, no wrap and 6px top/bottom padding.
+    - A line-number gutter `digits × 9 + 24`px wide, `dim`.
+    - Tokens colored by theme name: keys and functions `ansi4`, strings `ansi2`, numbers `ansi1`, constants and meta `ansi6`, keywords, tags and sections `ansi5`, types and attributes `ansi3`, comments `dim`, punctuation `muted`. Plain text is uncolored.
+    - Lines stop at 4,000 columns. A 10px scrollbar track holds a 6px thumb.
+  - **The editor:** Herdr's `Editor` with line numbers, `settings().font_family` at 13px, soft-wrapping only Markdown.
+
+**Tab bar (`glance-tabs`)**: Herdr's `sheet-tabs` 0.1.21, unchanged except that a tab holding the preview viewer shows its name in `.SystemUIFont` italic.
+
+## How it behaves
+
+**Which folder the panel shows**
+
+- **Usually:** the focused pane's `cwd`, falling back to `focused().cwd` and then the active space's `folder`.
+- **A file tab is focused:** the folder the tree had when that file was opened.
+- **Another mod pane is focused:** the tree stays where it was (within the same space).
+- **The machine:** the terminal address's `machine/` prefix for a layout terminal block, else the active space's `machine`.
+- **Expanded folders** are remembered per folder, machine and space while the mod runs.
+
+**Refreshing**
+
+- Every 10s the root and every expanded folder reload, then git status reruns.
+- A local folder also reloads when `watchFolder(root)` reports a change.
+
+**Clicks in the tree**
+
+- **A folder:** expand or collapse it. A double-click counts once, so it doesn't open and close again.
+- **A file, single click:**
+  - If the file already has a live viewer tab, `tab.select` it.
+  - Else, if this space has a preview tab that is still a preview, show the file there. Update `shared("glance-viewer:show")[id]` with the file and a higher `seq`, `tab.rename` and `pane.rename` the tab, and `tab.select` it.
+  - Else open `tab.new {name, mod: "glance-viewer", props: {file, on, id, preview: true}}` and record it as the space's preview tab.
+- **A file, double-click:** detected with `on_mouse_down("left")`'s `click_count === 2`, because `on_click`'s count isn't reliable. The tab showing the file is kept: `shared("glance-viewer:show")[id].preview = false`, and it leaves `shared("glance-viewer:preview")`. If the first click's tab doesn't exist yet, the pending open is marked to be kept.
+- **Cmd-click:** a local file opens with `open`. On another machine, a warning toast "Can't open in a local app" appears.
+- **Right-click:** opens `glance-menu` at the pointer.
+- **The eye button:** hides or shows every entry starting with `.`. The choice is kept in `localStorage` key `hideDots`.
+
+**The file tab**
+
+- **Opening:** every file opens in the preview. A file over 200,000 characters opens in the editor instead, because lexing runs on the UI thread. "Edit"/"Preview" and `cmd-shift-v` switch between the two.
+- **A preview tab** polls `shared("glance-viewer:show")[its id]` every 250ms. A higher `seq` loads the new file in place: a fresh state, scroll, folder watch and lexing. `preview: false` makes it a kept tab.
+- **Pinning itself:** switching to the editor, or the first unsaved change, makes the tab a kept tab: it updates `show` and removes itself from `preview`.
+- **Saving:** `cmd-s` or "Save ⌘S".
+  - **A local file** is saved with `writeTextFile(file, text, <text last read>)`.
+  - **A file on another machine:**
+    1. Read it again. If it differs from the text last read, show "Changed on disk".
+    2. Write the text to `~/.config/herdr-app/data/glance-viewer/save-<random>.txt`.
+    3. Run `sh -c 'hc exec --on "$1" --timeout 60 -i -- sh -c "$2" save "$3" < "$4"'` locally, where `hc` is found on PATH or in `~/.local/bin`. The remote script `mktemp`s a file beside the target, `cat`s stdin into it, then `cat`s it over the target in place, so mode, owner and symlinks are kept.
+    4. Read the file back and compare. Remove the temporary file.
+  - The status reads "Saved", or "Saved on <machine>".
+- **Changes on disk:**
+  - Local files are re-read on `watchFolder`; remote files every 10s, except while a save runs.
+  - With unsaved edits, the header shows "Changed on disk" with "Overwrite" and "Reload".
+- **Read-only:** only a file over 400,000 characters, cut there with "… (file truncated)".
+- **Closing:** `ctrl-w` with unsaved edits asks "Unsaved changes" (Save / Don't save / Cancel). `cmd-w` is Herdr's own `tab.close`.
+- **Code preview selection:** click-drag, double-click for a word, triple-click for a line, Shift-click to extend. Cmd-C or "Copy ⌘C" copies, Cmd-A selects all, Esc clears. Arrows, PageUp/PageDown, Space, Home/End and the wheel scroll.
+
+**The tab bar**
+
+- **Redrawing:** `glance-tabs` checks `shared("glance-viewer:preview")` and `shared("glance-viewer:show")` every 300ms and redraws when the set of preview tabs changes.
+- **Double-click:** on a preview tab it keeps the tab. On any other tab it is Herdr's rename.
+
+## Built from
+
+- **No layout of its own.** All mods have `"place": "none"`.
+  - To use them, clone the shown layout (`layout.clone {"name":"main","as":"<yours>"}`).
+  - In the clone, change `{"mod": "files"}` (block id `files`, props `{bare: true}`) to `"glance-files"`, and `{"mod": "sheet-tabs"}` to `"glance-tabs"`.
+  - `./sync.sh install` does this.
+- **keys.json** (merge; without it there's no save, preview toggle or close key):
+  ```json
+  "mod:glance-viewer": { "cmd-s": "glance-viewer.save", "cmd-shift-v": "glance-viewer.preview", "ctrl-w": "glance-viewer.close" }
+  ```
+- **Shared keys:**
+  - `glance-viewer:open` = `{ "<machine or empty>|<file>": { tab, root, id } }`
+  - `glance-viewer:preview` = `{ <space>: { id, tab } }`
+  - `glance-viewer:show` = `{ <viewer id>: { file, on, seq, preview } }`
+  - `glance-files:menu` = `{ id, context, action, path }`
+- **`glance-files/`:** `main.js`, `mod.json` (`cloned_from: files 0.1.11`), `file-icons.js` (byte-for-byte munza's), and Lucide-style 24px stroke icons.
+  - Functions: `spaces`, `panes`, `focused`, `exec`, `watchFolder`, `theme`, `window`, `run`, `shared`, `setShared`, `notify`, `openOverlay`, `props`, `checking`, `appHome`, `readTextFile`, plus `localStorage`.
+  - Commands: `tab.new`, `tab.select`, `tab.rename`, `pane.rename`.
+  - Programs:
+    - `sh -c` lists a folder: up to 501 kind/name pairs separated by NUL, symlinks shown as files.
+    - `git rev-parse --show-toplevel`.
+    - `git --no-optional-locks -c core.fsmonitor=false status --porcelain=v1 -z --no-renames --untracked-files=normal`.
+    - `open`.
+- **`glance-menu/`:** `main.js` and `mod.json`. Icons are from `mods/workspace-chrome/`. Programs: `open`, `open -R`.
+- **`glance-viewer/`:** `main.js`, `highlight.js` (`family(file)` and `lex(text, family)`, including `plain`), `codeview.js` (`CodeView`), `file-icons.js`, `mod.json`.
+  - From `gpui-base`: `Editor`, `EditorState`, `TextView`.
+  - Programs: `mkdir`, `rm`, `sh` with `hc exec`, and `pbcopy`, only when `cx.write_to_clipboard` throws.
+- **`glance-tabs/`:** `mod.clone` of `sheet-tabs` 0.1.21, plus `previewTabs()`, `previewKey()` and `pinTab()`.
+- **`better-icons/`:** github.com/munza/herdr-mods `better-icons` (Material Icon Theme 5.40.0, 1,184 SVGs, `icons.json`), unchanged. Its folder name is fixed, because icons are read by path.
+
+## Watch out
+
+- **Keys:** keep `cmd-s`, `cmd-shift-v` and `ctrl-w` unbound in `global`, or those bindings win over `mod:glance-viewer`.
+- **`run("tab.new")` returns no tab id.** The first `glance-viewer` pane that wasn't there before the call is taken as the new tab, and recorded with its id.
+- **A viewer can't tell which pane it is.** So `glance-files` does the renaming (`pane.rename`, `tab.rename`), and the viewer only follows its `id` in shared state.
+- **`on_click`'s `click_count`** didn't report double-clicks reliably. Use `on_mouse_down`.
+- **Geist has no italic.** `.italic()` alone draws upright text, so add `.font_family(".SystemUIFont")`.
+- **The popup height is computed**, not measured. Change the row count in `menu()` when adding items.
+- **Limits:**
+  - The tree: 500 entries per folder, 5,000 rows, depth 40.
+  - The viewer reads at most 1 MiB, edits up to 400,000 characters, and stops the code preview at 4,000 columns.
+  - A remote save times out after 60s.
+- **Remote saves:**
+  - They need `hc` on this machine and `mktemp` on the remote one.
+  - The check before writing and the read after it leave a small window for a simultaneous write.
+- **Clones:** `glance-files` is a clone of `files` 0.1.11 and `glance-tabs` of `sheet-tabs` 0.1.21. Herdr never updates them, so merge newer versions by hand.
+- **`better-icons`:** if it is already installed, keep that copy. `./sync.sh update-icons` refreshes the bundled one and the two `file-icons.js` copies.
+- **Platform:** built on macOS. Cmd-click and the menu's open actions use `open`, and the clipboard fallback uses `pbcopy`.
+
+## Done when
+
+- `herdr-app check` passes for `glance-files`, `glance-viewer`, `glance-menu`, `glance-tabs` and `better-icons`.
+- **The tree:** with `glance-files` in the layout's `files` block, the header reads "Files" and the folder name. `package.json` shows the Node icon, `src` a green folder with `</>`, and `Dockerfile` the whale. An expanded `src` shows its open icon.
+- **Git letters:** in a git repo, an edited tracked file shows `M` within 10s, and a new file shows `A`.
+- **Preview tabs:**
+  - Single-clicking `README.md`, then `package.json`, shows both in the same tab. The tab bar and the header name it after the file, slanted.
+  - Double-clicking a file makes its name upright, and the next single click opens a new slanted tab.
+  - Switching a preview tab to Edit makes it upright.
+- **Reading:**
+  - A `.ts` file opens colored with line numbers, and `cmd-shift-v` switches to the editor and back.
+  - A Markdown file with frontmatter shows a properties card above the text.
+- **Saving:**
+  - Typing turns the name into "● name" in `blocked`, and `cmd-s` shows "Saved".
+  - On a remote machine's space, `cmd-s` shows "Saved on <machine>", and the file there matches.
+  - Changing the file from a terminal first shows "Changed on disk".
+- **Closing:** `ctrl-w` with unsaved edits asks Save / Don't save / Cancel.
+- **The menu:** right-clicking a local file opens a 230×245px menu with 7 items, and "Copy relative path" copies the tree-relative path.
