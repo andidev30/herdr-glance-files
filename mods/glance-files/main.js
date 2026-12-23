@@ -10,6 +10,11 @@ import { spaces, panes, focused, exec, watchFolder, theme, window, run, shared, 
 // file was opened. Older entries are a bare tab id.
 // shared(MENU): the action chosen in the `glance-menu` popup, { id, context, action, path }.
 const VIEWER = "glance-viewer", OPEN = "glance-viewer:open", MENU = "glance-files:menu";
+// In the Agents overview the tree shows the folder of the agent picked in the city, shared(FOLDER)
+// = { cwd, on }. There are no tabs there: a file opens in one window over the city, whose entry in
+// shared(SHOW) is WINDOW (there while the window is open).
+const OVERVIEW = "agents-overview", FOLDER = "glance-overview:folder", WINDOW = "window";
+const inOverview = () => shared("layout") === OVERVIEW;
 let last = null;
 
 // Icon tint per file type, VS Code style, from the theme's own ANSI colors.
@@ -48,6 +53,8 @@ const openIn = (tab) => tab ? Object.entries(shared(OPEN) ?? {}).find(([, v]) =>
 const viewing = (tab) => openIn(tab)?.[0] ?? null;
 
 function location() {
+  const picked = inOverview() ? shared(FOLDER) : null;
+  if (picked?.cwd) return { cwd: picked.cwd, on: picked.on ?? null, space: null };
   const space = spaces().find(s => s.active), f = focused();
   const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
   // A file tab has no folder of its own: show the one its file was opened from.
@@ -84,6 +91,8 @@ export default class Files extends View {
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.menuDone = shared(MENU)?.id;
+    // Switching layouts closes the overview's file window: none is open when this starts.
+    if (!checking() && shared(SHOW)?.[WINDOW]) { const { [WINDOW]: _, ...show } = shared(SHOW); setShared(SHOW, show); }
     try { this.hideDots = localStorage.getItem("hideDots") === "1"; } catch { this.hideDots = false; }
     // Material Icon Theme icons from the better-icons mod; without it the tinted icons stay.
     if (!checking()) followFileIcons(this, cx);
@@ -174,6 +183,7 @@ export default class Files extends View {
   // pin: a double-click. VS Code keeps such a tab; a single click's tab is the preview tab.
   open(path, pin = false) {
     if (!this.root) return;
+    if (inOverview()) { this.openWindow(`${this.root}/${path}`, this.on); return; }
     const file = `${this.root}/${path}`, on = this.on, key = docKey(file, on), open = { ...(shared(OPEN) ?? {}) };
     const name = path.split("/").pop(), space = spaces().find(s => s.active)?.id ?? "";
     // The second click of a double-click can come before the first click's tab exists.
@@ -200,6 +210,19 @@ export default class Files extends View {
     this.opening = { key, root: this.root, id, space, pin, before: new Set(panes().filter(p => p.mod === VIEWER).map(p => p.pane)) };
     run("tab.new", { name, mod: VIEWER, props: { file, on, id, preview: !pin } });
     this.claim();
+  }
+
+  // The next file you click shows in the same window; the viewer asks first about unsaved changes.
+  openWindow(file, on) {
+    const show = shared(SHOW) ?? {}, cur = show[WINDOW], seq = (cur?.seq ?? 0) + 1;
+    if (cur && docKey(cur.file, cur.on) === docKey(file, on)) return;
+    setShared(SHOW, { ...show, [WINDOW]: { file, on, seq, preview: false } });
+    if (cur) return;
+    // The overview's own area (this panel is beside it), under its 46px top bar.
+    const { width: W = 1000, height: H = 800 } = shared("glance-overview:window") ?? {};
+    openOverlay({ mod: VIEWER, kind: "window", key: "glance-file", frame: "none", at: { x: 16, y: 62 },
+      width: Math.min(W - 32, Math.max(560, Math.min(980, Math.round(W * 0.62)))), height: H - 78,
+      props: { file, on, id: WINDOW, seq, window: true, colors: props()?.colors } });
   }
 
   pin(id) {
@@ -315,7 +338,8 @@ export default class Files extends View {
     if (key() !== this.context?.key) this.refresh(cx);
     this.answer(cx);
     this.claim();
-    const t = theme(), current = viewing(focused()?.tab), list = this.rows("", 0, [], t, current);
+    const t = { ...theme(), ...(props()?.colors ?? {}) }, heading = props()?.heading, inWindow = inOverview() ? shared(SHOW)?.[WINDOW] : null;
+    const current = inWindow ? docKey(inWindow.file, inWindow.on) : inOverview() ? null : viewing(focused()?.tab), list = this.rows("", 0, [], t, current);
     const empty = this.error || (this.loading ? "Loading files…" : !this.root ? "No folder" : this.entries.get("")?.length ? "Only hidden files" : "No files");
     // Herdr 0.1.21 stacks Files with Changes and passes { bare: true }: no box of its own there.
     const bare = props()?.bare === true;
@@ -324,7 +348,7 @@ export default class Files extends View {
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
-        .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
+        .child((bare ? div().font_medium() : div().font_semibold()).when(Boolean(heading), el => el.font_family(heading).font_weight(700).text_size(12)).child("Files"))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.root?.split(/[\\/]/).pop() ?? ""))
         .child(div().id("files-dots").size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer().hover(s => s.bg(t.hover))
           .on_click((_e, cx) => this.toggleDots(cx))

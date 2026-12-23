@@ -7,7 +7,7 @@
 // must stay unbound globally.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
-import { props, spaces, panes, focused, run, exec, nextCommand, readTextFile, writeTextFile, watchFolder, theme, settings, home, appHome, checking, shared, setShared } from "herdr";
+import { props, spaces, panes, focused, run, exec, nextCommand, readTextFile, writeTextFile, watchFolder, theme, settings, home, appHome, checking, shared, setShared, closeOverlay } from "herdr";
 import { followFileIcons, fileIcon, isLight } from "./file-icons.js";
 import { lex, family } from "./highlight.js";
 import { CodeView } from "./codeview.js";
@@ -85,6 +85,16 @@ async function writeRemote(file, text, on) {
 }
 
 const SHOW = "glance-viewer:show", PREVIEW = "glance-viewer:preview";
+// Unsaved text of a window a layout switch closed, { "<on>|<file>": { text, saved } }: opening the file
+// again, in a window or a tab, brings it back.
+const DRAFTS = "glance-viewer:drafts";
+const docKey = (d) => `${d.on ?? ""}|${d.file}`;
+function takeDraft(d) {
+  if (checking()) return null;
+  const { [docKey(d)]: draft, ...rest } = shared(DRAFTS) ?? {};
+  if (draft) setShared(DRAFTS, rest);
+  return draft ?? null;
+}
 
 // Token kinds from ./highlight.js.
 function palette(t) {
@@ -98,7 +108,10 @@ export default class FileViewer extends View {
     const p = props() ?? {};
     // id and preview come from glance-files: a preview tab (VS Code's italic one) shows whatever
     // file the next single click in the tree picks, until it is pinned.
-    this.id = p.id ?? null; this.isPreview = p.preview === true; this.seq = 0; this.gen = 0;
+    this.id = p.id ?? null; this.isPreview = p.preview === true; this.seq = p.seq ?? 0; this.gen = 0;
+    // In the Agents overview it is a window, not a tab: it has a close button, and Esc closes it.
+    this.overlay = p.window ? p.overlay : null;
+    if (this.overlay && !checking()) { this.frame = cx.focus_handle(); this.frame.focus(); }
     this.asking = false;
     this.focus = cx.focus_handle();
     this.d = null;
@@ -134,7 +147,11 @@ export default class FileViewer extends View {
   sync(cx) {
     const want = (shared(SHOW) ?? {})[this.id];
     if (!want) return;
-    if ((want.seq ?? 0) > this.seq && want.file && !this.d?.dirty) {
+    const next = (want.seq ?? 0) > this.seq && want.file;
+    // A window has unsaved changes and another file was clicked: ask, then show that one (see leave).
+    if (next && this.overlay && this.d?.dirty) {
+      if (!this.asking) { this.asking = true; cx.notify(); }
+    } else if (next && !this.d?.dirty) {
       this.seq = want.seq; this.isPreview = want.preview !== false;
       this.load(want.file, want.on ?? null, cx);
       cx.notify();
@@ -182,7 +199,14 @@ export default class FileViewer extends View {
         if (this.d === d && !d.preview) this.pinSelf();
         d.state?.release(); d.readonly = readonly; d.truncated = truncated;
         d.state = EditorState.new({ language: LANG[ext(d.file)] ?? ext(d.file), readonly, value,
-          font_family: settings().font_family, font_size: 13, soft_wrap: isMarkdown(d.file), syntax: syntax(theme()) });
+          font_family: settings().font_family, font_size: 13, soft_wrap: isMarkdown(d.file), syntax: syntax(this.colors()) });
+        const draft = readonly ? null : takeDraft(d);
+        if (draft && draft.text !== text) {
+          d.saved = draft.saved; d.text = draft.text; d.dirty = true; d.preview = false;
+          if (text !== draft.saved) d.disk = text;
+          d.state.set_value(draft.text);
+          if (this.d === d) this.pinSelf();
+        }
         d.state.on("change", (_e, cx) => {
           d.text = d.state.value();
           const dirty = !d.readonly && d.text !== d.saved;
@@ -255,6 +279,13 @@ export default class FileViewer extends View {
   // Its key and buttons act with this pane focused. Closes the whole tab only when this
   // viewer is all it holds; a terminal split in beside it stays.
   leave() {
+    if (this.overlay) {
+      if (this.d) this.d.dirty = false;
+      const want = (shared(SHOW) ?? {})[this.id];
+      if (want?.file && (want.seq ?? 0) > this.seq) return;  // sync shows it on its next tick
+      closeOverlay(this.overlay);
+      return;
+    }
     const f = focused(), me = panes().find(p => p.pane === f?.pane && p.mod === "glance-viewer");
     if (!me) return;
     const tab = spaces().flatMap(s => s.tabs ?? []).find(t => t.id === me.tab);
@@ -262,9 +293,30 @@ export default class FileViewer extends View {
     else run("pane.close", { pane: me.pane });
   }
 
+  // Not leaving after all: the file clicked meanwhile isn't shown.
+  stay() {
+    this.asking = false;
+    const show = shared(SHOW) ?? {}, want = show[this.id];
+    if (!this.overlay || !want || (want.seq ?? 0) <= this.seq) return;
+    this.seq = want.seq;
+    setShared(SHOW, { ...show, [this.id]: { ...want, file: this.d.file, on: this.d.on } });
+  }
+
+  // The window went, by its button or with its layout.
+  async close() {
+    if (!this.overlay || checking()) return;
+    const { [this.id]: _, ...show } = shared(SHOW) ?? {}, d = this.d;
+    setShared(SHOW, show);
+    if (d?.dirty) setShared(DRAFTS, { ...(shared(DRAFTS) ?? {}), [docKey(d)]: { text: d.text, saved: d.saved } });
+  }
+
+  colors() { return { ...theme(), ...(props()?.colors ?? {}) }; }
+
   button(t, key, label, action) {
     return h_flex().id(key).h(22).px(8).flex_none().items_center().rounded(5).border_1().border_color(t.input)
       .cursor_pointer().hover(s => s.bg(t.hover)).text_color(t.foreground)
+      // A press the window sees drags it.
+      .when(Boolean(this.overlay), el => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
       .on_click((_e, cx) => { cx.stop_propagation(); action(cx); cx.notify(); }).child(label);
   }
 
@@ -294,7 +346,7 @@ export default class FileViewer extends View {
     if (this.asking) return [div().text_color(t.blocked).child("Unsaved changes"),
       this.button(t, "fv-ask-save", "Save", later(() => this.save(false))),
       this.button(t, "fv-ask-drop", "Don't save", () => { this.asking = false; this.leave(); }),
-      this.button(t, "fv-ask-cancel", "Cancel", () => { this.asking = false; })];
+      this.button(t, "fv-ask-cancel", "Cancel", () => this.stay())];
     if (d.disk !== undefined) return [div().text_color(t.blocked).child("Changed on disk"),
       this.button(t, "fv-overwrite", "Overwrite", later(() => this.save(true))),
       this.button(t, "fv-reload", "Reload", (cx) => this.reload(cx))];
@@ -304,11 +356,13 @@ export default class FileViewer extends View {
   }
 
   render(cx) {
-    const t = theme(), d = this.d;
+    const t = this.colors(), d = this.d, win = Boolean(this.overlay);
     if (!d) return div().size_full().p(12).bg(t.background).text_color(t.dim).child("No file");
     let dir = folder(d.file);
     if (!d.on && dir.startsWith(home())) dir = "~" + dir.slice(home().length);
     return v_flex().id("glance-viewer").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
+      .when(win, el => el.border_3().border_color(t.input).track_focus(this.frame)
+        .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); this.closeFile(); cx.notify(); } }))
       .child(h_flex().h(34).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
         .when(Boolean(this.fileIcons), el => el.child(image(fileIcon(this.fileIcons, d.file, { light: isLight(t.background) })).size(16).flex_none()))
         // A preview tab (replaced by the next single click) reads lighter and slanted, as in VS Code.
@@ -318,12 +372,18 @@ export default class FileViewer extends View {
           .text_color(d.dirty ? t.blocked : this.isPreview ? t.muted : t.foreground)
           .child(d.dirty ? `● ${base(d.file)}` : base(d.file)))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(d.on ? `${d.on}:${dir}` : dir))
-        .children(this.status(t, d)))
-      .child(!d.state || d.error
-        ? div().p(12).text_color(t.dim).child(d.error || "Loading file…")
-        : !d.preview ? Editor.new(d.state).flex_1().min_h(0)
-        : isMarkdown(d.file) ? this.markdown(t, d)
-          : this.highlighted(t, d));
+        .children(this.status(t, d))
+        .when(win && !this.asking, el => el.child(this.button(t, "fv-close", "Close", () => this.closeFile()))))
+      // In a window, a press in the text selects it rather than dragging the window.
+      .child(win ? v_flex().id("fv-body").flex_1().min_h(0).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(this.body(t, d)) : this.body(t, d));
+  }
+
+  body(t, d) {
+    return !d.state || d.error
+      ? div().p(12).text_color(t.dim).child(d.error || "Loading file…")
+      : !d.preview ? Editor.new(d.state).flex_1().min_h(0)
+      : isMarkdown(d.file) ? this.markdown(t, d)
+        : this.highlighted(t, d);
   }
 
   markdown(t, d) {

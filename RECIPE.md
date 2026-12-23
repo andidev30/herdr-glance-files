@@ -162,7 +162,7 @@ Four mods and one icon pack for Files (and `glance-agents`, below): `glance-file
 - **Remote saves:**
   - They need `hc` on this machine and `mktemp` on the remote one.
   - The check before writing and the read after it leave a small window for a simultaneous write.
-- **Clones:** `glance-files` is a clone of `files` 0.1.11 and `glance-tabs` of `sheet-tabs` 0.1.21. Herdr never updates them, so merge newer versions by hand.
+- **Clones:** `glance-files` is a clone of `files` 0.1.11, `glance-tabs` of `sheet-tabs` 0.1.21 and `glance-changes` of `changes` 0.1.21. Herdr never updates them, so merge newer versions by hand.
 - **`better-icons`:** if it is already installed, keep that copy. `./sync.sh update-icons` refreshes the bundled one and the two `file-icons.js` copies.
 - **Platform:** built on macOS. Cmd-click and the menu's open actions use `open`, and the clipboard fallback uses `pbcopy`.
 
@@ -221,7 +221,7 @@ Top to bottom:
 
 ## Agents overview
 
-**What you see.** `layouts/agents-overview.json` has two blocks. The first is a 46px window-drag bar (`glance-overview`, props `{part: "top"}`) with the title, counts, Switch and + New agent. The second is the overview (`glance-overview`). All colours are fixed (night), not theme names. The font is Silkscreen from the mod's `fonts/`.
+**What you see.** `layouts/agents-overview.json` is a 46px window-drag bar (`glance-overview`, props `{part: "top"}`) with the title, counts, Switch, Files, Changes and + New agent, over a row: the overview (`glance-overview`) and a hidden `panel` column (see Files and Changes below). All colours are fixed (night), not theme names. The font is Silkscreen from the mod's `fonts/`.
 - Left, scrolling:
   - the Needs you strip, with one chip per blocked agent;
   - the scene: a sky of seven stepped bands, stars, a moon, and buildings in a wrapping row on a road.
@@ -235,7 +235,10 @@ Top to bottom:
 **Data.**
 - Agents come from `terminals()` with `agent` or `report.app`; buildings from `machines()` plus any machine in an address.
 - Every 3s, for each machine with Claude Code agents, `probe.py many pid:b1+b2,…` runs there. It returns `{name, cwd, step, ask, subs, shells:[{id, command, title, url}]}`.
-  - `model` is the last reply's model, `ctx` its tokens (input, cache and output) and `window` 1M when `~/.claude/settings.json`'s `model` has `[1m]` or ctx is over 200k, else 200k. Only that key of the settings is read.
+  - `model` is the last reply's model and `ctx` its tokens (input, cache and output).
+  - `max` is the model's window: 1M for Opus 4.7+, Sonnet 5+, Haiku 5.5+ and Fable, and for Opus and Sonnet 4.6 when the `model` setting has `[1m]`; else 200k.
+  - `window` is where Claude Code compacts by itself, which the bar counts against: the size saved by `/autocompact`, else 400k on models with 1M by default (Claude Code 2.1.334 or later), else `max`. Once `ctx` is past it, `max`.
+  - From `~/.claude/settings.json` it reads `model`, `modelSettings`, `autoCompactWindow` and two `env` values (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `CLAUDE_CODE_DISABLE_1M_CONTEXT`). A project's own settings and the `--autocompact` flag aren't seen.
   - `ask` is the last tool call without a result: AskUserQuestion's first question with its options, or a command to allow.
   - `url` is the last `http://localhost|127.0.0.1|0.0.0.0|[::1]` in the shell's output.
 - The selected one also polls `steps` (the whole timeline) or `shell` (14 log lines) every 2.5s. Steps go to `activity.js`, a copy of `glance-agents/detail.js` (a mod can't import from another mod's folder; keep the two in step), drawn with the night palette passed in theme names.
@@ -251,7 +254,26 @@ Top to bottom:
 
 **A shell's page.** A shell whose output has a localhost URL shows it with Copy URL (`pbcopy`).
 
+**Files and Changes.** `panel` (384px, 296 to 900, 16px margins) holds a stack `panel-body` with `files` (`glance-files`) and `changes` (`glance-changes`), framed 3px like the agent panel.
+- Props: `bare`, `heading` (the title's font) and `colors` (theme names to override with the night palette).
+- The top bar's buttons run `layout.select` and `layout.show` / `layout.hide`, as `glance-tabs` does, and read `layout()` for which one shows.
+- Which folder: the overview writes `shared("glance-overview:folder")` = `{cwd, on}`, the selected one's room, every 300ms if it changed. Both mods use it instead of the focused pane while `shared("layout")` is `agents-overview`.
+- `glance-changes` is Herdr's `changes` 0.1.21 with only that and the two props added.
+- A file opens with `openOverlay({kind: "window", key: "glance-file", frame: "none", mod: "glance-viewer", props: {window: true, id: "window", …}})`, over the left of the overview. While it is open, `shared("glance-viewer:show").window` names its file; a higher `seq` loads another in place, or asks when there are unsaved changes.
+- A layout switch closes windows. The viewer's `close()` then keeps unsaved text in `shared("glance-viewer:drafts")`, and the next viewer of that file restores it.
+- "New terminal here" writes `shared("glance-overview:terminal")` = `{id, machine, folder}`, and the overview starts it.
+- The agent panel is drawn at most `width - 420` wide (at least 360), so the dragged width comes back when the column closes.
+
+**Context bar and card.** `probe.py context <pid>` reads what fills the main agent's context from its transcript, again only when the context size changed. The total is the last reply's `usage`. The categories come from the attachments Claude Code records after the last `compact_boundary` (`prompt_snapshot`, `skill_listing`, `mcp_instructions_delta`, `agent_listing_delta`, `deferred_tools_delta`, `deferred_tools_record`, `instructions`): length divided by a fixed ratio per kind, checked against `/context`. Messages is the rest. `context.js` draws the bar and the card (a `Popover`).
+
 **Slash commands.** `probe.py commands <cwd>` lists `commands/*.md` and `skills/*/SKILL.md` (frontmatter name and description) of the project's and the user's `.claude`, synced skills (as `anthropic-skills:`), and enabled plugins (`plugin:name`, user scope or installed for that folder). The overview adds Claude Code's built-in commands and filters on the typed `/word`: names starting with it first, then names or descriptions holding it. In transcripts, a record with `rowSource: "local"` or `<local-command-stdout>` is Claude Code's own output, and `<command-name>` is the command you typed.
+
+**Dialogs (`/mcp`, `/plugin`, `/model`…).** Claude Code still reports `idle` (or `working`) while one is open, so only the screen tells: `hc read` shows a `▔` line with no input box (`─` line, then `❯`) under it (`dialogOpen` in `prompt.js`).
+- The overview looks for a few seconds after a slash command, after selecting an agent, when a queued command went out and when a turn ends; then once a second while a dialog is open.
+- It shows the agent's terminal in the same window as a plain Terminal. `pane.focus` doesn't reach a terminal in a window, so the title bar takes the keyboard and passes each key on with `terminal.send_key`.
+- Close presses Esc only while the screen still shows the dialog: one Esc too many stops the agent's turn.
+- Letters typed in a dialog (a search) count as an unsent draft for `hc`, which then holds `hc send` for up to 60 s. Once the dialog is gone and the input box is empty, `hc keys <t> ctrl+u` clears that.
+- Before any `hc send`, and in the queue's waiter, check that no dialog is open: the text would be typed into it.
 
 **Ports.** `ports.js` runs `ss -ltnpH` on that machine (only sockets with a process, so only its user's), takes a name and `ps -o args=` per pid, and drops Claude Code's and VS Code Server's. Forward: the first free local port from the same number (`nc -z`), then `nohup ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L <local>:127.0.0.1:<port> [-p P] user@host &` from `hc machine ls`'s `ssh://` target. Its pid is kept in shared state; `kill -0` every poll drops forwards whose ssh ended.
 

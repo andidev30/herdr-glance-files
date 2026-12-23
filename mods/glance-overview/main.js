@@ -6,10 +6,11 @@
 // Claude Code's subagents, shells and pending questions; hc to read its screen and send keys and text.
 import { View, div, image, svg } from "gpui-kit";
 import { InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
-import { theme, props, settings, checking, exec, readTextFile, appHome, terminals, machines, shared, setShared, run, openOverlay, closeOverlay, notify, knownAgents, pickFolder, window as appWindow } from "herdr";
+import { theme, props, settings, checking, exec, readTextFile, appHome, terminals, machines, shared, setShared, run, openOverlay, closeOverlay, notify, knownAgents, pickFolder, layout, window as appWindow } from "herdr";
 // The Agents panel's activity card (timeline and Files changed), shared with glance-agents.
 import { Detail } from "./activity.js";
-import { readPrompt, moveTo } from "./prompt.js";
+import { readPrompt, moveTo, dialogOpen, inputEmpty } from "./prompt.js";
+import { contextMeter } from "./context.js";
 import { LISTENING, readPorts, targetHost, sshArgs, urlPort } from "./ports.js";
 import { person, pixels, seatOf, shirtOf, TERMINAL, MOON, antenna, avatar } from "./pixels.js";
 
@@ -42,21 +43,29 @@ const BUILTIN = [
   ["simplify", "Clean up the changed code"], ["status", "Show version, model and account"], ["todos", "Show the todo list"],
   ["usage", "Show plan usage limits"],
 ].map(([name, desc]) => ({ name, desc, kind: "built-in" }));
-const CMDS_MS = 60000;
+// These open their dialog at once, also while Claude Code works: no need to queue them.
+const DIALOGS = new Set(["mcp", "plugin", "model", "config", "status", "permissions", "hooks", "usage", "help"]);
+const CMDS_MS = 60000, LOOK_MS = 3000;
+const DIALOG_KEY = "glance-overview:dialog";
 const WIN_KEY = "glance-overview:window", TOASTS_KEY = "glance-overview:toasts";
 const TOAST_W = 360, TOAST_H = 76;
 const SEL_KEY = "glance-overview:sel", DRAFT_KEY = "glance-overview:draft";
 // Forwarded ports, "<machine>:<port>" -> { machine, rport, lport, pid, target, name }.
 const FWD_KEY = "glance-overview:forwards";
+// For the Files and Changes column (glance-files, glance-changes): the folder of whoever is selected,
+// { cwd, on }; and back from Files' menu, a folder to start a terminal in, { id, machine, folder }.
+const FOLDER_KEY = "glance-overview:folder", TERM_KEY = "glance-overview:terminal";
 const PANEL_KEY = "glance-overview:panel", ROWS_KEY = "glance-overview:rows";
 const STEP_CUT = 160, SHELL_KIND = "__terminal", TERM_LABEL = "glance.room", QUEUE_KEY = "glance-overview:queue";
 // Waits, apart from Herdr, until the agent is idle or done, then sends the queued text. It keeps
 // waiting when you leave the overview; it gives up when the terminal ends or after 12 hours.
+// An open dialog (/mcp…) also counts as idle: it waits for that to close (dialog, as dialogOpen).
 const WAITER = `hc=$1 a=$2 t=$3 n=0
+dialog() { "$hc" read "$a" 2>/dev/null | awk 'index($0,"${"▔".repeat(20)}"){d=1} r&&/^ *(❯|!)/{d=0} {r=index($0,"${"─".repeat(20)}")} END{exit !d}'; }
 while [ $n -lt 43200 ]; do
   s=$("$hc" get "$a" --json 2>/dev/null | grep -o '"state":"[a-z]*"' | tr '\\n' ' ')
   case "$s" in
-    '"state":"live" "state":"idle"'*|'"state":"live" "state":"done"'*) exec "$hc" send "$a" "$t" ;;
+    '"state":"live" "state":"idle"'*|'"state":"live" "state":"done"'*) dialog || exec "$hc" send "$a" "$t" ;;
     '"state":"live"'*) ;;
     *) exit 1 ;;
   esac
@@ -68,6 +77,11 @@ const PERMISSION = [["Yes", "Run it once"], ["Yes, and don't ask again", "For th
 // A listening process by what it is: Vite and Next show as such, not as "node-MainThread".
 const portLabel = p => /^node(-MainThread)?$/.test(p.name || "") ? (/vite/.test(p.cmd || "") ? "vite" : /next/.test(p.cmd || "") ? "next" : "node") : p.name;
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) { const hit = findNode(child, id); if (hit) return hit; }
+  return null;
+}
 const machineOf = a => { const i = a.lastIndexOf("/"); return i < 0 ? null : a.slice(0, i); };
 const appOf = t => t.report?.app || t.agent || t.program?.key || t.pending || "agent";
 // An agent Herdr started (zsh -lic "$@" … <agent>) that is running but hasn't
@@ -112,6 +126,13 @@ export default class GlanceOverview extends View {
       cx.timer.after(pr.timeout ?? 6000, () => closeOverlay(pr.overlay));
       return;
     }
+    // A dialog's title bar takes the keyboard for the terminal under it: a window's terminal
+    // can't be focused by a command, only by a click.
+    if (this.part === "termhead" && pr.dialog && !checking()) {
+      this.keys = cx.focus_handle();
+      this.keys.focus();
+      cx.timer.after(80, () => this.keys.focus());   // once it's drawn
+    }
     if (this.part !== "main") return;
     this.info = {};            // terminal address -> what probe.py said
     this.busy = new Set();     // machines being probed
@@ -121,7 +142,12 @@ export default class GlanceOverview extends View {
     const kept = shared(SEL_KEY);
     this.sel = kept && kept.kind !== "term" ? kept : null;   // { kind: agent|sub|shell|term, address, id }
     this.detail = { key: null, steps: [], log: [], size: "" };
-    this.form = null; this.lastNew = shared(NEW_KEY) ?? null;
+    this.fill = null;          // what fills the selected agent's context: { address, ctx, data }
+    this.fillOpen = null;      // the agent whose Context card is open
+    this.fillMore = new Set(); // its lists shown in full
+    this.form = null; this.lastNew = shared(NEW_KEY) ?? null; this.lastTerm = shared(TERM_KEY)?.id; this.lastShut = shared(DIALOG_KEY)?.id;
+    this.dialog = null;        // the agent whose dialog (/mcp, /plugin…) shows over the panel
+    this.look(LOOK_MS);        // one may have been left open
     this.note = null;
     this.msg = TextareaState.new({ placeholder: "Tell it what to do next…", rows: 4 });
     this.panelW = shared(PANEL_KEY) ?? 472;
@@ -177,11 +203,15 @@ export default class GlanceOverview extends View {
         this.select(t.agent || t.report?.app ? { kind: "agent", address: t.address } : { kind: "term", address: t.address }, cx);
       } else if (age > 20000) this.starting = null;
     });
-    // While the selected agent asks, its screen shows the prompt as it is now.
+    // While the selected agent asks, its screen shows the prompt as it is now. It's also read while
+    // a slash command's dialog may be opening (look), and while one is open, to see it close.
     cx.timer.every(1000, cx => {
-      const s = this.sel;
-      if (s?.kind === "agent" && this.visible() && this.findTeam(s.address)?.needs) this.readScreen(s.address, cx);
-      else if (this.prompt) this.prompt = null;
+      const s = this.sel, team = s?.kind === "agent" && this.visible() ? this.findTeam(s.address) : null;
+      // A command Claude Code itself kept until the end of its turn opens its dialog now.
+      if (team && this.wasWorking === s.address && team.status !== "working") this.look(LOOK_MS);
+      this.wasWorking = team?.status === "working" ? s.address : null;
+      if (team && (team.needs || isClaude(team.t) && (this.dialog || Date.now() < this.lookUntil))) this.readScreen(s.address, cx);
+      if (!team?.needs) this.prompt = null;
     });
     cx.timer.every(300, cx => {
       // Switch goes back to whichever layout was shown before this one.
@@ -189,6 +219,13 @@ export default class GlanceOverview extends View {
       if (l && l !== LAYOUT && l !== shared(FROM_KEY)) setShared(FROM_KEY, l);
       const n = shared(NEW_KEY) ?? null;
       if (n !== this.lastNew) { this.lastNew = n; if (n) this.openForm(cx); }
+      const term = shared(TERM_KEY);
+      if (term && term.id !== this.lastTerm) { this.lastTerm = term.id; this.startTerminal(term.machine ?? null, term.folder, cx); }
+      // Close on a dialog's title bar.
+      const shut = shared(DIALOG_KEY);
+      if (shut && shut.id !== this.lastShut) { this.lastShut = shut.id; this.closeDialog(shut.address, cx); }
+      this.follow();
+      this.fitTerm();
     });
   }
 
@@ -230,7 +267,7 @@ export default class GlanceOverview extends View {
     const t = terminals().find(x => x.address === s.address);
     const pid = t?.foreground?.pid;
     if (!pid || !isClaude(t)) return;
-    if (s.kind === "agent") this.loadCmds(s.address, cx);
+    if (s.kind === "agent") { this.loadCmds(s.address, cx); this.loadFill(s.address, pid, cx); }
     const key = `${s.address}|${s.kind}|${s.id ?? ""}`;
     this.detailBusy = true;
     cx.spawn(async cx => {
@@ -247,6 +284,20 @@ export default class GlanceOverview extends View {
         }
       } catch { /* the next tick tries again */ }
       this.detailBusy = false; cx.notify();
+    });
+  }
+
+  // Read again only when the context changed: it goes through the whole transcript.
+  loadFill(address, pid, cx) {
+    const ctx = this.info[address]?.model?.ctx;
+    if (!ctx || this.fillBusy || (this.fill?.address === address && this.fill.ctx === ctx)) return;
+    this.fillBusy = true;
+    cx.spawn(async cx => {
+      try {
+        const data = await this.probe(machineOf(address), ["context", pid]);
+        if (this.sel?.address === address) this.fill = { address, ctx, data };
+      } catch { /* the next tick tries again */ }
+      this.fillBusy = false; cx.notify();
     });
   }
 
@@ -334,12 +385,38 @@ export default class GlanceOverview extends View {
     this.sel = sel; this.detail = { key: null, steps: [], log: [], size: "" };
     setShared(SEL_KEY, sel ?? null);
     // The draft belongs to one agent: show it again when you come back to that one.
-    if (sel?.address !== prev?.address) { const d = shared(DRAFT_KEY); this.msg.set_value(d?.address === sel?.address ? d.text ?? "" : ""); }
+    if (sel?.address !== prev?.address) { const d = shared(DRAFT_KEY); this.msg.set_value(d && d.address === sel?.address ? d.text ?? "" : ""); }
     if (this.termWin) { closeOverlay(this.termWin); this.termWin = null; }
+    this.dialog = null;
     if (sel?.kind === "term") this.openTerm(sel.address);
+    if (sel?.kind === "agent") this.look(LOOK_MS);
     if (sel?.kind === "ports") this.loadPorts(sel.machine, cx);
     if (sel?.kind === "agent") this.loadCmds(sel.address, cx);
     this.pollDetail(cx, true); cx.notify();
+  }
+
+  // Files and Changes show the folder of whoever is selected; with nobody selected, the last one.
+  follow() {
+    const s = this.sel; if (!s?.address) return;
+    const rooms = (this.lastModel?.buildings ?? []).flatMap(b => b.rooms);
+    const cwd = (s.kind === "term" ? rooms.find(r => r.terms.some(t => t.address === s.address)) : this.findTeam(s.address)?.room)?.cwd;
+    const next = { cwd, on: machineOf(s.address) };
+    if (cwd && cwd !== "~" && !same(shared(FOLDER_KEY), next)) setShared(FOLDER_KEY, next);
+  }
+
+  // The width you dragged, unless the Files column leaves less: the city keeps 420px.
+  panelWidth() { return Math.min(this.panelW, Math.max(360, (this.size?.width ?? 1400) - 420)); }
+
+  termSpot() { return `${this.size?.width}x${this.size?.height}x${this.panelWidth()}`; }
+
+  // The panel moved under the terminal window (Files opened, the window was resized): once it
+  // has settled, lay the terminal over it again.
+  fitTerm() {
+    const spot = this.termSpot(), settled = spot === this.lastSpot;
+    this.lastSpot = spot;
+    if (!this.termWin || (this.sel?.kind !== "term" && !this.dialog) || this.drag || !settled || spot === this.termAt) return;
+    if (!terminals().some(t => t.address === this.sel.address && t.state === "live")) return;
+    closeOverlay(this.termWin); this.openTerm(this.sel.address);
   }
 
   endDrag(kind, cx) {
@@ -347,22 +424,33 @@ export default class GlanceOverview extends View {
     if (kind === "split") {
       setShared(PANEL_KEY, this.panelW);
       // The terminal window doesn't follow the panel by itself: lay it over again.
-      if (this.termWin && this.sel?.kind === "term") { closeOverlay(this.termWin); this.openTerm(this.sel.address); }
+      if (this.termWin && (this.sel?.kind === "term" || this.dialog)) { closeOverlay(this.termWin); this.openTerm(this.sel.address); }
     } else setShared(ROWS_KEY, this.msgRows);
     cx.notify();
   }
 
-  // A plain terminal, live, in a window laid exactly over the right panel.
+  // A plain terminal, or an agent's while a dialog is open in it (this.dialog), live, in a window
+  // laid exactly over the right panel.
   openTerm(address) {
-    const W = this.size?.width ?? 1400, H = this.size?.height ?? 860, TOP = 46;
+    const W = this.size?.width ?? 1400, H = this.size?.height ?? 860, TOP = 46, width = this.panelWidth();
+    this.termAt = this.termSpot();
     // No ids in a window's layout: with them the window doesn't show.
     this.termWin = openOverlay({
-      kind: "window", width: this.panelW - 16, height: H - 32, at: { x: W - this.panelW, y: TOP + 16 },
+      kind: "window", width: width - 16, height: H - 32, at: { x: W - width, y: TOP + 16 },
       layout: { type: "column", children: [
-        { type: "block", size: { px: 44 }, content: { mod: "glance-overview", props: { part: "termhead", address } } },
+        { type: "block", size: { px: 44 }, content: { mod: "glance-overview", props: { part: "termhead", address, ...(this.dialog ? { dialog: this.dialogCmd || "Dialog" } : {}) } } },
         { type: "block", content: { terminal: address } },
       ] },
     });
+  }
+
+  // A key pressed while the title bar has the keyboard, as the terminal's own. Cmd keys stay Herdr's.
+  typeKey(address, e, cx) {
+    const m = e.modifiers ?? {}, k = e.keystroke || "";
+    if (m.platform || /^cmd-|^super-/.test(k)) return;
+    cx.stop_propagation();
+    const char = e.key_char && e.key_char.trim().length === 1 && !m.control && !m.alt ? e.key_char : null;
+    run("terminal.send_key", { terminal: address, keys: char && !/[A-Z]/.test(char) ? char : k });
   }
 
   termHead(cx) {
@@ -372,6 +460,13 @@ export default class GlanceOverview extends View {
       .bg(danger ? "#3a1c1c" : C.btn).border_2().border_color(danger ? "#6b2b2b" : C.line2).text_color(danger ? "#ffb0b0" : C.ink)
       .font_family(PIX).font_weight(700).text_size(10).hover(s => s.opacity(0.85))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => onClick(cx)).child(label);
+    // A dialog in an agent's terminal: Close leaves the dialog. No End here, it would end the agent.
+    if (p.dialog) return div().id("term-head").track_focus(this.keys).on_key_down((e, cx) => this.typeKey(p.address, e, cx)).size_full().flex().items_center().gap(10).px(12).bg(C.head).border_b_3().border_color(C.line).text_color(C.ink)
+      .child(pixels("term-head-ic", TERMINAL, 2, 12, 12))
+      .child(div().flex_1().min_w(0).flex().flex_col()
+        .child(div().truncate().font_family(PIX).font_weight(700).text_size(12).text_color("#ffe3b8").child(p.dialog))
+        .child(div().truncate().font_family(MONO).text_size(10).text_color(C.muted).child(`${where} · arrows, Enter and Esc work here`)))
+      .child(btn("term-close", "Close", () => setShared(DIALOG_KEY, { id: Date.now(), address: p.address })));
     return div().id("term-head").size_full().flex().items_center().gap(10).px(12).bg(C.head).border_b_3().border_color(C.line).text_color(C.ink)
       .child(pixels("term-head-ic", TERMINAL, 2, 12, 12))
       .child(div().flex_1().min_w(0).flex().flex_col()
@@ -379,6 +474,47 @@ export default class GlanceOverview extends View {
         .child(div().truncate().font_family(MONO).text_size(10).text_color(C.muted).child(where)))
       .child(btn("term-end", "End", () => { run("terminal.kill", { terminal: p.address }); closeOverlay(p.overlay); }, true))
       .child(btn("term-x", "x", () => closeOverlay(p.overlay)));
+  }
+
+  // ---- a slash command's dialog (/mcp, /plugin, /model…), live over the panel ----
+  look(ms) { this.lookUntil = Date.now() + ms; }
+
+  showDialog(address) {
+    if (this.dialog === address) return;
+    const s = this.sent;
+    this.dialogCmd = s?.address === address && s.text.startsWith("/") ? s.text.split(/\s/)[0] : null;
+    this.dialog = address;
+    if (this.termWin) closeOverlay(this.termWin);
+    this.openTerm(address);
+  }
+
+  // screen: what the terminal shows now.
+  hideDialog(screen) {
+    if (!this.dialog) return;
+    // What you typed in the dialog (a search) still counts as an unsent draft for hc, which would
+    // hold the next message for up to a minute: Ctrl+U in the empty input box clears that.
+    if (inputEmpty(screen)) this.hcRun(["keys", this.dialog, "ctrl+u"]).catch(() => null);
+    if (this.termWin) closeOverlay(this.termWin);
+    this.termWin = null; this.dialog = null; this.lookUntil = 0; this.sent = null;
+    this.msg.focus();
+  }
+
+  // Esc until it's gone (a page inside it takes one more). Each time only if the dialog still
+  // shows: an Esc too many would stop the agent's work.
+  closeDialog(address, cx) {
+    cx.spawn(async cx => {
+      let r = null;
+      for (let i = 0; i < 6; i++) {
+        r = await this.hcRun(["read", address]).catch(() => null);
+        if (r?.code !== 0 || !dialogOpen(r.stdout)) break;
+        // Through the window's own terminal: hc would wait for 3 s without a key first.
+        if (this.dialog === address) run("terminal.send_key", { terminal: address, keys: "escape" });
+        else break;
+        await pause(0.4);
+      }
+      if (this.dialog === address) this.hideDialog(r?.stdout);
+      cx.notify();
+    });
   }
 
   hcRun(args) { return exec(this.hc || "hc", args, { timeout: 10000 }); }
@@ -398,8 +534,14 @@ export default class GlanceOverview extends View {
     cx.spawn(async cx => {
       const r = await this.hcRun(["read", address]).catch(() => null);
       this.screenBusy = false;
-      const p = r?.code === 0 ? readPrompt(r.stdout) : null;
-      if (this.sel?.address !== address) return;
+      const team = this.findTeam(address);
+      const p = r?.code === 0 && team?.needs ? readPrompt(r.stdout) : null;
+      if (this.sel?.address !== address || this.sel.kind !== "agent") return;
+      if (r?.code === 0 && team && isClaude(team.t)) {
+        const open = dialogOpen(r.stdout);
+        if (open && !team.needs) this.showDialog(address);
+        else if (!open) this.hideDialog(r.stdout);
+      }
       this.prompt = p ? { address, at: Date.now(), p } : null;
       cx.notify();
     });
@@ -485,7 +627,8 @@ export default class GlanceOverview extends View {
     this.msg.set_value("");
     setShared(DRAFT_KEY, null);
     const team = this.findTeam(s.address);
-    if (!now && team?.status === "working" && !team.needs) { this.enqueue(s.address, text, cx); return; }
+    const direct = team && isClaude(team.t) && DIALOGS.has(/^\/(\S+)/.exec(text)?.[1]);
+    if (!now && !direct && team?.status === "working" && !team.needs) { this.enqueue(s.address, text, cx); return; }
     this.deliver(s.address, text, team, cx);
   }
 
@@ -506,10 +649,29 @@ export default class GlanceOverview extends View {
       before = other >= 0 ? moveTo(p, other) : no >= 0 ? [...moveTo(p, no), "enter"] : [];
       wait = other < 0 && no >= 0;
     }
+    const claude = team && isClaude(team.t) && !team.needs;
     cx.spawn(async cx => {
+      // With a dialog open the words would go into it (in /plugin, Space ticks and Enter picks):
+      // show the dialog instead and keep the message.
+      if (claude) {
+        const r = await this.hcRun(["read", address]).catch(() => null);
+        if (r?.code === 0 && dialogOpen(r.stdout)) {
+          if (this.sel?.address === address && !this.msg.value()) this.msg.set_value(text);
+          this.sent = { address, text: "Not sent: a dialog is open in its terminal. Close it, then send again.", at: Date.now(), failed: true };
+          if (this.sel?.address === address && this.sel.kind === "agent") this.showDialog(address);
+          cx.notify();
+          return;
+        }
+      }
       if (before.length) { await this.hcRun(["keys", s.address, ...before]).catch(() => null); if (wait) await pause(0.4); }
       const r = await this.hcRun(["send", s.address, text]).catch(e => ({ code: 1, stderr: String(e) }));
       if (r.code !== 0) this.sent = { address: s.address, text: `Not sent: ${(r.stderr || "").trim().split("\n").at(-1)}`, at: Date.now(), failed: true };
+      else if (claude && text.startsWith("/") && this.sel?.address === address) {
+        // Its dialog, if it has one, opens within a moment; the 1 s timer keeps looking after this.
+        this.look(3 * LOOK_MS);
+        await pause(0.4);
+        this.readScreen(address, cx);
+      }
       cx.notify();
     });
     cx.notify();
@@ -590,7 +752,7 @@ export default class GlanceOverview extends View {
           if (!r || r.code !== 0 || !same(this.queueOf(address)?.items, e.items)) return;
           const line = r.stdout.split("\n").find(l => l.includes("hc=$1 a=$2") && l.includes(` ${address} `));
           if (line) this.setQueue(address, { ...e, pid: Number(line.trim().split(/\s+/)[0]) });
-          else { this.setQueue(address, null); this.sent = { address, text: e.items.length > 1 ? `${e.items.length} queued messages` : e.items[0], at: Date.now() }; }
+          else { this.setQueue(address, null); this.sent = { address, text: e.items.length > 1 ? `${e.items.length} queued messages` : e.items[0], at: Date.now() }; if (this.sel?.address === address) this.look(LOOK_MS); }
           cx.notify();
         });
         continue;
@@ -599,7 +761,7 @@ export default class GlanceOverview extends View {
         const r = await exec("kill", ["-0", String(e.pid)]).catch(() => ({ code: 1 }));
         if (r.code !== 0 && this.queueOf(address)?.pid === e.pid) {
           this.setQueue(address, null);
-          this.sent = { address, text: e.items.length > 1 ? `${e.items.length} queued messages` : e.items[0], at: Date.now() };
+          this.sent = { address, text: e.items.length > 1 ? `${e.items.length} queued messages` : e.items[0], at: Date.now() }; if (this.sel?.address === address) this.look(LOOK_MS);
           cx.notify();
         }
       });
@@ -787,17 +949,8 @@ export default class GlanceOverview extends View {
     if (!k || !k.installed) { f.error = "Pick an agent."; cx.notify(); return; }
     if (!folder) { f.error = "Pick a folder."; cx.notify(); return; }
     if (k.key === SHELL_KIND) {
-      // A plain shell in the background, labelled so its room shows it; it opens over the panel.
-      const home = appHome().replace(/\/\.config\/herdr-app\/?$/, "");
-      const cwd = f.machine === null ? folder.replace(/^~(?=\/|$)/, home) : folder.replace(/^~\/?/, "");
-      const args = ["run", "--bg", "--json", "--no-parent", "--no-notify", "--label", `${TERM_LABEL}=1`, ...(cwd ? ["--cwd", cwd] : []), ...(f.machine ? ["--on", f.machine] : [])];
       this.form = null; cx.notify();
-      cx.spawn(async cx => {
-        const r = await exec(this.hc || "hc", args, { timeout: 20000 }).catch(e => ({ code: 1, stderr: String(e) }));
-        let address = null; try { address = JSON.parse(r.stdout).address; } catch {}
-        if (address) this.select({ kind: "term", address }, cx);
-        else { this.note = `Couldn't start a terminal: ${(r.stderr || "").trim().split("\n").at(-1)}`; cx.notify(); }
-      });
+      this.startTerminal(f.machine, folder, cx);
       return;
     }
     const task = this.task.value().trim();
@@ -806,6 +959,19 @@ export default class GlanceOverview extends View {
     // otherwise live (an agent that wants you to sign in first).
     this.starting = { before: new Set(terminals().map(t => t.address)), machine: f.machine, at: Date.now() };
     this.form = null; this.task.set_value(""); cx.notify();
+  }
+
+  // A plain shell in the background, labelled so its room shows it; it opens over the panel.
+  startTerminal(machine, folder, cx) {
+    const home = appHome().replace(/\/\.config\/herdr-app\/?$/, "");
+    const cwd = machine === null ? folder.replace(/^~(?=\/|$)/, home) : folder.replace(/^~\/?/, "");
+    const args = ["run", "--bg", "--json", "--no-parent", "--no-notify", "--label", `${TERM_LABEL}=1`, ...(cwd ? ["--cwd", cwd] : []), ...(machine ? ["--on", machine] : [])];
+    cx.spawn(async cx => {
+      const r = await exec(this.hc || "hc", args, { timeout: 20000 }).catch(e => ({ code: 1, stderr: String(e) }));
+      let address = null; try { address = JSON.parse(r.stdout).address; } catch {}
+      if (address) this.select({ kind: "term", address }, cx);
+      else { this.note = `Couldn't start a terminal: ${(r.stderr || "").trim().split("\n").at(-1)}`; cx.notify(); }
+    });
   }
 
   // ---- drawing ----
@@ -857,6 +1023,20 @@ export default class GlanceOverview extends View {
     const ts = checking() ? FIX_T : terminals().filter(t => t.state === "live" && (t.agent || t.report?.app));
     const working = ts.filter(t => t.status === "working").length, needs = ts.filter(t => t.status === "blocked").length;
     const chip = (id, text, border, color) => div().id(id).px(9).py(3).bg("#161a22").border_2().border_color(border).text_color(color).font_family(PIX).text_size(11).child(text);
+    // The column on the right, as the tab bar's Files and Changes in the other layouts.
+    const root = layout(), side = findNode(root, "panel"), shown = side && !side.hidden ? findNode(root, "panel-body")?.active : null;
+    const sideButton = (id, label, icon, tip) => { const on = shown === id;
+      return div().id(`btn-side-${id}`).flex_none().h(34).px(12).flex().items_center().gap(8).cursor_pointer()
+        .bg(on ? C.head : C.page).text_color(on ? "#ffe3b8" : C.muted).font_family(PIX).font_weight(700).text_size(11)
+        .border_2().border_color(on ? C.accent : C.line).hover(s => s.bg(C.head)).tooltip(tip)
+        // The bar drags the window and a double-click maximizes it: not from here.
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => {
+          if (on) { run("layout.hide", { id: "panel" }); return; }
+          run("layout.select", { stack: "panel-body", child: id });
+          run("layout.show", { id: "panel" });
+        })
+        .child(svg(icon).size(14).text_color(on ? C.accent : C.muted)).child(label); };
     return div().id("ov-top").size_full().flex().items_center().gap(12).pl(84).pr(16).bg(C.page).text_color(C.ink)
       .child(div().font_family(PIX).font_weight(700).text_size(17).text_color("#ffe3b8").child("Agents overview"))
       .child(chip("c-agents", `${ts.length} agents`, "#262b35", C.ink2))
@@ -864,6 +1044,9 @@ export default class GlanceOverview extends View {
       .when(needs > 0, el => el.child(chip("c-needs", `${needs} needs you`, "#35567d", C.needText)))
       .child(div().flex_1())
       .child(this.button("back", "Switch", false, () => run("layout.switch", { name: shared(FROM_KEY) || "main-files" })))
+      .when(Boolean(side), el => el.child(div().w(2).h(22).bg(C.line))
+        .child(sideButton("files", "Files", "mods/glance-files/file.svg", "Files in the selected agent's folder"))
+        .child(sideButton("changes", "Changes", "mods/glance-changes/changes.svg", "Uncommitted changes in the selected agent's folder")))
       .child(this.button("new", "+ New agent", true, () => setShared(NEW_KEY, Date.now())));
   }
 
@@ -1072,7 +1255,7 @@ export default class GlanceOverview extends View {
   panel(m, cx) {
     const s = this.sel, team = s ? this.findTeam(s.address) : null;
     const body = s?.kind === "ports" ? this.portsPanel(s.machine, cx) : s?.kind === "term" ? this.empty(m) : !s || !team ? this.empty(m) : s.kind === "shell" ? this.shellPanel(team, team.shells.find(x => x.id === s.id), cx) : this.agentPanel(team, s.kind === "sub" ? team.subs.find(x => x.id === s.id) : null, cx);
-    return div().id("panel").flex_none().w(this.panelW).h_full().p(16).pl(0)
+    return div().id("panel").flex_none().w(this.panelWidth()).h_full().p(16).pl(0)
       .child(div().id("panel-box").size_full().flex().flex_col().bg(C.panel).border_3().border_color(C.line).overflow_hidden().child(body));
   }
 
@@ -1092,18 +1275,19 @@ export default class GlanceOverview extends View {
       .child(div().flex_none().px(6).bg(statusBg).text_color(statusInk).font_family(PIX).text_size(10).child(status));
   }
 
-  // Model, how full its context is, and Compact (/compact, queued while it works).
+  // Model, what fills its context (a click lists it), and Compact (/compact, queued while it works).
   contextBar(team, cx) {
     const m = team.model; if (!m) return null;
     const name = (m.model || "").replace(/^claude-/, "").replace(/-(\d+)-(\d+)(-.*)?$/, " $1.$2").replace(/^\w/, c => c.toUpperCase());
-    const pct = Math.min(100, Math.round(m.ctx / m.window * 100));
-    const k = n => n >= 1e6 ? `${(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M` : `${Math.round(n / 1000)}k`;
-    const tone = pct >= 80 ? "#ff6b6b" : pct >= 60 ? C.accent : C.green;
+    const pct = m.ctx / m.window * 100, tone = pct >= 80 ? "#ff6b6b" : pct >= 60 ? C.accent : C.green;
+    const data = this.fill?.address === team.address ? this.fill.data : null;
     return div().id("ctx-bar").flex().items_center().gap(10).px(12).py(5).bg(C.panel).border_b_1().border_color(C.line).text_size(11)
       .child(div().flex_none().px(6).bg(C.line).text_color(C.ink2).font_family(PIX).text_size(10).child(name || "Model"))
-      .child(div().id("ctx-meter").flex_1().min_w(0).flex().items_center().gap(8).tooltip("Context used, of the model's window. Compact summarises the conversation to free it.")
-        .child(div().flex_1().h(6).bg(C.field).border_1().border_color(C.line).child(div().h_full().w(`${Math.max(2, pct)}%`).bg(tone)))
-        .child(div().flex_none().text_color(C.muted).child(`${pct}% · ${k(m.ctx)} / ${k(m.window)}`)))
+      .child(div().flex_1().min_w(0).child(contextMeter(m, data, tone, {
+        open: this.fillOpen === team.address, more: this.fillMore,
+        onOpen: (open, cx) => { this.fillOpen = open ? team.address : null; cx.notify(); },
+        onMore: (id, cx) => { if (!this.fillMore.delete(id)) this.fillMore.add(id); cx.notify(); },
+      }, C, PIX)))
       .child(div().id("btn-compact").flex_none().h(22).px(8).flex().items_center().cursor_pointer()
         .bg(C.btn).border_1().border_color(C.line2).text_color(C.ink2).font_family(PIX).font_weight(700).text_size(10)
         .hover(s => s.opacity(0.88)).tooltip(team.status === "working" ? "Runs /compact once it's done" : "Run /compact now")

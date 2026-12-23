@@ -80,3 +80,23 @@ export function moveTo(p, i) {
   const d = i - p.cursor;
   return Array(Math.abs(d)).fill(d > 0 ? "down" : "up");
 }
+
+// A dialog that a slash command opened (/mcp, /plugin, /model…). Claude Code draws it under a
+// ▔ line in place of its input box, and still reports itself as idle (or working), so the
+// screen is the only sign. From the bottom up: the ▔ line comes before any input box
+// (a ─ line, then ❯), so a ▔ line quoted further up in the conversation doesn't count.
+export function dialogOpen(text) {
+  const lines = String(text || "").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/▔{20,}/.test(lines[i])) return true;
+    if (/^\s*[❯!]/.test(lines[i]) && /─{20,}/.test(lines[i - 1] ?? "")) return false;
+  }
+  return false;
+}
+
+// Claude Code's input box is showing with nothing typed in it (its grey "Try …" example is nothing).
+export function inputEmpty(text) {
+  const lines = String(text || "").split("\n");
+  for (let i = lines.length - 1; i > 0; i--) if (/^\s*❯/.test(lines[i]) && /─{20,}/.test(lines[i - 1])) return /^\s*❯\s*(Try ".*)?$/.test(lines[i]);
+  return false;
+}

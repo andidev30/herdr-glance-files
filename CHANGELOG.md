@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-24: Files and Changes in the Agents overview
+
+- The overview's top bar has **Files** and **Changes** buttons. Each opens a column on the right, in the night palette; drag its edge to resize it.
+- Both follow whoever you select in the city: that agent's folder, on its computer.
+- The overview has no tabs, so a file opens in a window over the city. The next file you click shows in the same window, and Close or Esc closes it.
+- Unsaved changes: clicking another file or closing asks first (Save / Don't save / Cancel). Switching layouts closes the window but keeps the text, and opening the file again brings it back.
+- Files' "New terminal here" starts a terminal in the overview, in that folder's room.
+- New mod `glance-changes`: Herdr's Changes panel, following the overview's selection. Other layouts keep Herdr's own.
+- The agent panel gives way when the column opens, so the city keeps its room; a terminal open over the panel moves with it.
+- Fixed: `/mcp`, `/plugin`, `/model`, `/config` and the other commands that open a dialog seemed to do nothing. The dialog opened in the agent's terminal, where the overview didn't show it.
+  - The agent's terminal now shows live over the panel while a dialog is open, with the keyboard on it, and goes when the dialog closes. **Close** leaves it too.
+  - They open while the agent works, instead of waiting in the queue.
+  - A message is no longer typed into an open dialog: a sent one stays in the box, a queued one waits for the dialog to close.
+- Fixed: **Ports** didn't open when no message draft was kept.
+- Fixed: the context bar took every model without `[1m]` for a 200k one, then jumped to 1M past 200k. It now knows each model's window, and counts against the size where Claude Code compacts by itself (400k by default on 1M models), as `/context` does.
+- The context bar shows what fills the context, in Claude's colors. Click it for the list, as Claude's own Context popover: every category with its size and share, the autocompact buffer and free space, and the MCP tools, memory files, agents and skills behind them. `probe.py context <pid>` reads it from the transcript, so nothing is typed into the agent; the categories are estimates, the total is real.
+- `sync.sh install` leaves the overview's layout as it is when it's the one on show.
+
 ## 2026-12-24: Agents overview
 
 New layout: **Agents overview**, opened from the tab bar's Overview button.

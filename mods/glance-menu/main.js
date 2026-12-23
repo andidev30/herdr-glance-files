@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, exec, notify, setShared, theme, window } from "herdr";
+import { props, closeOverlay, run, exec, notify, shared, setShared, theme, window } from "herdr";
 
 const MENU = "glance-files:menu", ROW = 31, PAD = 5;
 
@@ -64,7 +64,9 @@ export default class FileMenu extends View {
         cx.write_to_clipboard(p.path.split("/").pop());
         break;
       case "terminal":
-        run("tab.new", { space: p.space, folder: p.dir ? p.file : parent(p.file) });
+        // The Agents overview has no tabs: its own terminal opens there, and shows in that folder's room.
+        if (shared("layout") === "agents-overview") setShared("glance-overview:terminal", { id: `${Date.now()}-${Math.random()}`, machine: p.on ?? null, folder: p.dir ? p.file : parent(p.file) });
+        else run("tab.new", { space: p.space, folder: p.dir ? p.file : parent(p.file) });
         break;
     }
   }

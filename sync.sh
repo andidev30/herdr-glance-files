@@ -7,7 +7,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
-MODS="glance-files glance-viewer glance-menu glance-tabs glance-agents glance-overview"
+MODS="glance-files glance-viewer glance-menu glance-tabs glance-agents glance-overview glance-changes"
 LAYOUTS="agents-overview"
 ICONS=better-icons
 ICONS_REPO=https://github.com/munza/herdr-mods.git
@@ -50,6 +50,8 @@ PY
 layout() {
   current=$(herdr-app status 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("layout",""))' 2>/dev/null || true)
   [ -n "$current" ] || { echo "Herdr isn't running: open it, then run ./sync.sh install again to set up the layout."; return; }
+  # The overview comes ready made; it has the agents already, so no Agents block goes in.
+  case " $LAYOUTS " in *" $current "*) echo "Layout $current is on show: installed as it is. For another layout, switch to it and run this again."; return ;; esac
   if grep -q '"mod": *"glance-files"' "$APP/layouts/$current.json" 2>/dev/null; then
     if grep -q '"mod": *"glance-agents"' "$APP/layouts/$current.json" && grep -q '"toast"' "$APP/layouts/$current.json"; then echo "Layout $current already uses Glance"; return; fi
     target="$current"

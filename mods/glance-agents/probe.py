@@ -2,6 +2,7 @@
 # Runs on the machine where Claude runs (herdr passes it as `python3 -c`), read-only.
 #   summary <pid> <shell ids,>   the session, its subagents and the given background shells
 #   steps   <pid> <main|agentId> one agent's timeline
+#   context <pid>                what fills the main agent's context, as /context
 #   shell   <pid> <shellId>      a background shell's command and the end of its output
 #   many    <pid:shellId+shellId,...>  a short summary of several sessions at once (the overview)
 import glob, json, os, re, sys
@@ -285,10 +286,40 @@ def usage(lines, path=None):
     return 0
 
 
+def tokens(value):
+    """A size as Claude Code's settings hold it: 200000, "200000", "500k" or "1M"."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kKmM]?)\s*", str(value))
+    return int(float(m.group(1)) * {"": 1, "k": 1000, "m": 1_000_000}[m.group(2).lower()]) if m else None
+
+
+def context_windows(model, ctx, version, settings):
+    """(where the session compacts itself, the model's whole window), in tokens, by
+    code.claude.com/docs/en/model-config. /context counts against the first."""
+    env = settings.get("env") or {}
+    m = re.search(r"claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?", model)
+    if m:
+        # 1M by default from these versions on; Opus and Sonnet 4.6 only as model[1m].
+        family, v = m.group(1), (int(m.group(2)), int(m.group(3) or 0))
+        native = v >= {"opus": (4, 7), "sonnet": (5, 0), "haiku": (5, 5)}.get(family, (0, 0))
+        wide = native or (v == (4, 6) and "[1m]" in str(settings.get("model") or ""))
+    else:
+        native, wide = False, not re.search(r"claude-\d", model)
+    if str(env.get("CLAUDE_CODE_DISABLE_1M_CONTEXT") or "0").lower() not in ("0", "false"):
+        native = wide = False
+    full = 1_000_000 if wide or ctx > 200_000 else 200_000
+    per_model = (settings.get("modelSettings") or {}).get(model) or {}
+    size = next((n for n in map(tokens, (env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), per_model.get("autoCompactWindow"),
+                                         settings.get("autoCompactWindow"))) if n), None)
+    if size is None and native and version >= (2, 1, 334):
+        size = 400_000
+    size = min(max(size, 100_000), full) if size else full
+    # Past it already: Claude Code raised this conversation's window.
+    return (size if ctx <= size else full), full
+
+
 def model_info(lines, path=None):
     """The model of the last reply, its context now (tokens sent with it plus its
-    reply), and the window: 1M when the configured model says [1m] or it already
-    holds more than 200k, else 200k."""
+    reply), the size it compacts at (window) and the model's whole window (max)."""
     if path and not any(d.get("type") == "assistant" for d in lines):
         lines = tail_lines(path, 1024 * 1024)
     for d in reversed(lines):
@@ -297,14 +328,128 @@ def model_info(lines, path=None):
         if not u or m.get("model") in (None, "<synthetic>"):
             continue
         ctx = sum(u.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-        wide = ctx > 200_000
         try:
-            # Only the "model" key of the settings is read.
-            wide = wide or "[1m]" in str(json.load(open(os.path.join(CLAUDE, "settings.json"))).get("model") or "")
+            settings = json.load(open(os.path.join(CLAUDE, "settings.json")))
         except Exception:
-            pass
-        return {"model": m.get("model"), "ctx": ctx, "window": 1_000_000 if wide else 200_000}
+            settings = {}
+        version = tuple(int(n) for n in re.findall(r"\d+", str(d.get("version") or "999"))[:3])
+        window, full = context_windows(m["model"], ctx, version, settings if isinstance(settings, dict) else {})
+        return {"model": m["model"], "ctx": ctx, "window": window, "max": full}
     return None
+
+
+# Characters per token in what a session sends, measured against /context's own numbers
+# (Claude Code 2.1.357, Opus 5.6). Older models' tokenizer makes about a quarter fewer.
+PROSE, SERVER_TEXT, MEMORY, TOOL_JSON, MCP_JSON = 3.0, 3.2, 2.5, 2.8, 2.55
+CONTEXT_MARKS = [b'"%s"' % t for t in (b"prompt_snapshot", b"skill_listing", b"mcp_instructions_delta", b"agent_listing_delta",
+                                       b"deferred_tools_delta", b"deferred_tools_record", b"instructions", b"api-request-shape", b"compact_boundary")]
+
+
+def context_parts(path):
+    """What the main agent's requests carry besides the conversation, as its transcript
+    records it. Claude Code records all of it again after compacting."""
+    def fresh():
+        return {"system": 0, "tools": {}, "extra": {}, "skills": {}, "instructions": {}, "agents": {}, "memory": {}, "deferred": set()}
+
+    def size(tool):
+        return len(json.dumps({k: tool.get(k) for k in ("name", "description", "input_schema")}, ensure_ascii=False, separators=(",", ":")))
+
+    p, seen = fresh(), False
+    with open(path, "rb") as f:
+        for raw in f:
+            if not any(m in raw for m in CONTEXT_MARKS):
+                continue
+            try:
+                d = json.loads(raw)
+            except ValueError:
+                continue
+            if d.get("isSidechain"):
+                continue
+            if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
+                p = fresh()
+            if d.get("type") == "api-request-shape" and not p["tools"]:
+                p["tools"] = {t["name"]: size(t) for t in (d.get("shape") or {}).get("tools") or [] if t.get("name")}
+            a = d.get("attachment") if d.get("type") == "attachment" else None
+            kind = a.get("type") if isinstance(a, dict) else None
+            if kind == "prompt_snapshot":
+                seen = True
+                p["system"] = sum(map(len, a.get("systemPrompt") or [])) + len(a.get("cliPrefix") or "")
+                if a.get("tools"):
+                    p["tools"] = {t["name"]: size(t.get("schema") or t) for t in a["tools"]}
+            elif kind == "skill_listing":
+                if a.get("isInitial"):
+                    p["skills"] = {}
+                names, text = a.get("names") or [], "\n" + (a.get("content") or "")
+                at = sorted((m.start(), n) for m, n in ((re.search(rf"\n- {re.escape(n)}(?=[:\s]|$)", text), n) for n in names) if m)
+                for (i, n), (end, _) in zip(at, at[1:] + [(len(text), "")]):
+                    p["skills"][n] = end - i
+            elif kind == "mcp_instructions_delta":
+                p["instructions"].update(zip(a.get("addedNames") or [], map(len, a.get("addedBlocks") or [])))
+                for n in a.get("removedNames") or []:
+                    p["instructions"].pop(n, None)
+            elif kind == "agent_listing_delta":
+                own = set(a.get("builtInTypes") or [])
+                p["agents"].update((n, len(l)) for n, l in zip(a.get("addedTypes") or [], a.get("addedLines") or []) if n not in own)
+                for n in a.get("removedTypes") or []:
+                    p["agents"].pop(n, None)
+            elif kind == "deferred_tools_delta":
+                p["deferred"] |= set(a.get("addedNames") or [])
+                p["deferred"] -= set(a.get("removedNames") or [])
+                p["extra"].update((x["name"], size(x.get("definition") or x)) for x in a.get("surfacedDefinitions") or [])
+            elif kind == "deferred_tools_record":
+                p["extra"].update((x["name"], size(x)) for x in a.get("entries") or [] if x.get("name"))
+            elif kind == "instructions":
+                p["memory"] = {x.get("path") or "?": len(x.get("content") or "") for x in a.get("files") or []}
+    return p if seen else None
+
+
+def compacts_itself(settings):
+    env = settings.get("env") or {}
+    if any(str(env.get(k) or "0").lower() not in ("0", "false") for k in ("DISABLE_AUTO_COMPACT", "DISABLE_COMPACT")):
+        return False
+    try:
+        old = json.load(open(os.path.expanduser("~/.claude.json"))).get("autoCompactEnabled")
+    except Exception:
+        old = None
+    return settings.get("autoCompactEnabled", old) is not False
+
+
+def context(path):
+    """What fills the context, by /context's categories. The total is what the API counted;
+    the parts are estimates from their length, and Messages is the rest, as in /context."""
+    info = model_info(tail_lines(path, 256 * 1024), path)
+    if not info:
+        return {"none": True}
+    p = context_parts(path)
+    if not p:
+        return info
+    m = re.search(r"claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?", info["model"])
+    old = bool(m) and (int(m.group(1)), int(m.group(2) or 0)) < ((4, 7) if "opus" in info["model"] else (5, 0))
+    est = lambda chars, per: round(chars / per * (0.75 if old else 1))
+    is_mcp = lambda n: n.startswith("mcp__")
+    tools = {**p["extra"], **p["tools"]}
+    rows = lambda d, per: sorted(([n, est(c, per)] for n, c in d.items()), key=lambda x: -x[1])
+    lists = {"mcp": rows({n: c for n, c in tools.items() if is_mcp(n)}, MCP_JSON), "memory": rows(p["memory"], MEMORY),
+             "agents": rows(p["agents"], PROSE), "skills": rows(p["skills"], PROSE)}
+    total = lambda rows: sum(n for _, n in rows)
+    parts = {"mcp": total(lists["mcp"]), "tools": est(sum(c for n, c in tools.items() if not is_mcp(n)), TOOL_JSON), "system": est(p["system"], PROSE),
+             "skills": total(lists["skills"]), "instructions": est(sum(p["instructions"].values()), SERVER_TEXT), "memory": total(lists["memory"]), "agents": total(lists["agents"])}
+    parts["messages"] = max(0, info["ctx"] - sum(parts.values()))
+    waiting, servers = p["deferred"] - set(tools), {}
+    for n in waiting:
+        if is_mcp(n):
+            server = n.split("__")[1]
+            servers[server] = servers.get(server, 0) + 1
+    lists["later"] = sorted([n, None] for n in waiting if not is_mcp(n))
+    lists["deferred"] = sorted(([k, v] for k, v in servers.items()), key=lambda x: (-x[1], x[0]))
+    try:
+        settings = json.load(open(os.path.join(CLAUDE, "settings.json")))
+    except Exception:
+        settings = {}
+    # Room for the summary: Claude Code compacts this far before the end.
+    auto = compacts_itself(settings)
+    buffer = min(33_000, max(0, info["window"] - info["ctx"])) if auto else 0
+    return {**info, "parts": parts, "auto": auto, "buffer": buffer, "lists": lists}
 
 
 def last_step(lines, cwd):
@@ -579,6 +724,8 @@ def main():
             out({"same": True})
         lines = tail_lines(path, size)
         out({"steps": parse(lines, cwd, arg == "main"), "tokens": usage(lines), "size": size_now})
+    if mode == "context":
+        out(context(s["transcript"]) if s.get("transcript") else {"none": True})
     if mode == "shell":
         info = find_shell(s, arg)
         log = []
