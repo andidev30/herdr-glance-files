@@ -18,6 +18,23 @@ A Files panel for the [Herdr](https://herdr.dev) desktop app that feels like VS 
   - A save checks the file first: if an agent changed it meanwhile, you choose Overwrite or Reload.
 - **Right-click menu:** open, open with default app, Reveal in Finder, copy path / relative path / name, and new terminal here.
 
+## Glance Agents
+
+An **Agents** button beside Files and Changes opens a small pixel-art office for the focused Claude Code agent. Its badge counts the subagents and background shells still running.
+
+- **The main agent** sits at the front desk: typing while it works, dozing while it waits for you.
+- **Subagents** each get a desk while they work, and walk over to the lounge sofa when they finish.
+- **Background shells** are retro terminals.
+- **Click anyone** to see it in the card under the office:
+  - the task it was given, and each step (Read, Grep, Edit, Bash…) with its output or diff;
+  - the files it changed, merged per file;
+  - for a shell, its command and live output.
+- **Many agents:** desks scroll past three rows, shells scroll sideways, and the lounge lists everyone who finished.
+- **Layout:** the office fills the panel's width. Drag the bar under it to give the card more room; double-click the bar to reset.
+- **Remote agents:** works for agents on remote Herdr machines too. It reads only while the panel is shown.
+
+It needs `python3` on the machine where Claude Code runs.
+
 ## Install
 
 Ask your agent:
@@ -37,6 +54,7 @@ To do it by hand:
 1. Copy the folders in `mods/` to `~/.config/herdr-app/mods/`. Keep your own `better-icons` if you already have it: it's the same pack.
 2. Merge `keys.json` into yours.
 3. In a clone of your layout, change `"mod": "files"` to `"glance-files"` and `"mod": "sheet-tabs"` to `"glance-tabs"`.
+4. In the stack that holds the Files block, add `{"id": "glance-agents", "type": "block", "content": {"mod": "glance-agents", "props": {"bare": true}}}`.
 
 ## Updating the icons
 
@@ -52,6 +70,7 @@ To do it by hand:
 |---|---|---|---|
 | `glance-files` | `sh`, `git status` and `git rev-parse` (here or on the space's machine), and `open` on Cmd-click | none | nothing |
 | `glance-menu` | `open` / `open -R` | none | nothing |
+| `glance-agents` | `python3 -c` with its `probe.py` (here or on the agent's machine) every few seconds while the panel is shown. It only reads: `~/.claude/sessions`, the session's transcripts under `~/.claude/projects`, and the shell output files Claude Code writes under `/tmp/claude-<uid>` | none | nothing |
 | `glance-viewer` | `hc exec --on <machine> -i` to save remote files, and `pbcopy` as a clipboard fallback | none | the file you save; a temporary copy under `~/.config/herdr-app/data/glance-viewer/`, removed after each remote save |
 
 `glance-tabs` and `better-icons` run no programs.
@@ -65,5 +84,6 @@ The remote save stages the text beside the file (`mktemp`), then copies it over 
 - **[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT):** the icons. See `mods/better-icons/LICENSE-material-icon-theme.txt`.
 - **[haowjy/herdr-file-viewer](https://github.com/haowjy/herdr-file-viewer):** the idea of saving remote files through `hc exec -i`, rewritten here in plain `sh`.
 - **Herdr's shipped `sheet-tabs` 0.1.21:** `glance-tabs` is a clone of it.
+- **[Lucide](https://lucide.dev) (ISC):** the robot icon on the Agents button. The office's pixel art is drawn for this repo.
 
 Built and used with Herdr 0.1.21 on macOS. MIT, see [LICENSE](LICENSE).

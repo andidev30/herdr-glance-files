@@ -1,5 +1,5 @@
 #!/bin/sh
-# Glance Files: install, keep in step and update, for the Herdr desktop app.
+# Glance Files (and Glance Agents): install, keep in step and update, for the Herdr desktop app.
 #   ./sync.sh install        copy the mods into ~/.config/herdr-app (backing up what they replace),
 #                            merge keys.json, check every mod, and switch to a layout that uses them
 #   ./sync.sh save           copy the live mods from ~/.config/herdr-app back into this repo
@@ -7,7 +7,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
-MODS="glance-files glance-viewer glance-menu glance-tabs"
+MODS="glance-files glance-viewer glance-menu glance-tabs glance-agents"
 ICONS=better-icons
 ICONS_REPO=https://github.com/munza/herdr-mods.git
 # Herdr writes gpui-kit.d.ts and jsconfig.json into every mod folder itself.
@@ -40,33 +40,50 @@ PY
   echo "Backup of what was replaced: $BACKUP"
 }
 
-# Clones the layout on show (Herdr's own layouts are read-only) and points its Files block and
-# tab bar at Glance. A layout that already uses glance-files is left as it is.
+# Clones the layout on show (Herdr's own layouts are read-only), points its Files block and
+# tab bar at Glance, and adds the Agents block beside Files. A layout that already uses
+# glance-files only gets the Agents block if it lacks one (backed up first).
 layout() {
   current=$(herdr-app status 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("layout",""))' 2>/dev/null || true)
   [ -n "$current" ] || { echo "Herdr isn't running: open it, then run ./sync.sh install again to set up the layout."; return; }
-  if grep -q '"mod": *"glance-files"' "$APP/layouts/$current.json" 2>/dev/null; then echo "Layout $current already uses Glance Files"; return; fi
-  target="$current-glance"
-  if [ ! -f "$APP/layouts/$target.json" ]; then
-    herdr-app do layout.clone "{\"name\":\"$current\",\"as\":\"$target\"}" >/dev/null
-    sleep 1
+  if grep -q '"mod": *"glance-files"' "$APP/layouts/$current.json" 2>/dev/null; then
+    if grep -q '"mod": *"glance-agents"' "$APP/layouts/$current.json"; then echo "Layout $current already uses Glance"; return; fi
+    target="$current"
+    cp "$APP/layouts/$current.json" "${BACKUP:-$APP/layouts}/$current.json.bak"
+  else
+    target="$current-glance"
+    if [ ! -f "$APP/layouts/$target.json" ]; then
+      herdr-app do layout.clone "{\"name\":\"$current\",\"as\":\"$target\"}" >/dev/null
+      sleep 1
+    fi
   fi
   python3 -I - "$APP/layouts/$target.json" <<'PY'
 import json, sys
 path = sys.argv[1]
 layout = json.load(open(path))
 swap = {"files": "glance-files", "sheet-tabs": "glance-tabs"}
+agents = {"id": "glance-agents", "type": "block", "content": {"mod": "glance-agents", "props": {"bare": True}}}
 def walk(node):
     if isinstance(node, dict):
         if node.get("mod") in swap: node["mod"] = swap[node["mod"]]
         for v in node.values(): walk(v)
+        # The stack that holds Files gets an Agents block (the tab bar's Agents button selects it).
+        kids = node.get("children")
+        if node.get("type") == "stack" and isinstance(kids, list):
+            mods = [(k.get("content") or {}).get("mod") for k in kids if isinstance(k, dict)]
+            if "glance-files" in mods and "glance-agents" not in mods:
+                kids.append(dict(agents, content=dict(agents["content"], props={"bare": True})))
     elif isinstance(node, list):
         for v in node: walk(v)
 walk(layout)
 open(path, "w").write(json.dumps(layout, indent=2) + "\n")
 PY
-  herdr-app do layout.switch "{\"name\":\"$target\"}" >/dev/null
-  echo "Switched to layout $target. Back to $current: cmd-shift-l, then $current."
+  if [ "$target" = "$current" ]; then
+    echo "Added the Agents block to layout $current."
+  else
+    herdr-app do layout.switch "{\"name\":\"$target\"}" >/dev/null
+    echo "Switched to layout $target. Back to $current: cmd-shift-l, then $current."
+  fi
 }
 
 save() {
