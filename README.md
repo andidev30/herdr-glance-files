@@ -29,6 +29,8 @@ What changed and when: [CHANGELOG.md](CHANGELOG.md).
 
 An **Agents** button beside Files and Changes opens a small pixel-art office for the focused Claude Code agent. Its badge counts the subagents and background shells still running.
 
+<img src="preview-agents.png" alt="Glance Agents: the office with four subagents at work, two background shells and three on the lounge sofa, and one subagent's activity below" width="500">
+
 - **The main agent** sits at the front desk: typing while it works, dozing while it waits for you. A board beside it counts who's working, the shells and who's done.
 - **Subagents** get a briefing at the meeting table, walk to a desk of their own, and walk over to the lounge sofa when they finish. A desk stands only while someone works at it.
 - **Background shells** are retro terminals.
