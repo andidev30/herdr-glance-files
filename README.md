@@ -4,7 +4,7 @@ Two panels and an overview for the [Herdr](https://herdr.dev) desktop app, on th
 
 - **Glance Files:** a Files panel that feels like VS Code's explorer. The tree shows Material Icon Theme icons and git marks. A click opens the file in a preview tab, which the next click reuses. Files on another machine can be edited and saved too.
 - **Glance Agents:** the focused Claude Code agent as a small pixel-art office, with its subagents at desks and its background shells as terminals. Click anyone to see what they're doing.
-- **Agents overview:** every computer Herdr is connected to, as a pixel city at night, in a layout of its own. Answer an agent's question, send it a message, or watch the page a dev server serves.
+- **Agents overview:** every computer Herdr is connected to, as a pixel city at night, in a layout of its own. Answer an agent's question, send it a message or a slash command, or forward a dev server's port to this Mac.
 
 What changed and when: [CHANGELOG.md](CHANGELOG.md).
 
@@ -37,7 +37,6 @@ An **Agents** button beside Files and Changes opens a small pixel-art office for
 - **Background shells** are retro terminals.
 - **Click anyone** to see it in the card under the office:
   - the task it was given, and each step (Read, Grep, Edit, Bash…) with its output or diff;
-  - the files it changed, merged per file;
   - for a shell, its command and live output.
 - **Many agents:** desks scroll past three rows, shells scroll sideways, and the lounge lists everyone who finished.
 - **Layout:** the office fills the panel's width. Drag the bar under it to give the card more room; double-click the bar to reset.
@@ -52,14 +51,23 @@ The **Overview** button on the tab bar opens a layout of its own. Its badge coun
 
 - **A building for each computer**, with its name in neon. An offline one has its lights off.
 - **A room for each folder.** Each agent sits at a desk with its subagents beside it, on a rug in its app's color (Claude Code, Codex, Pi…). Background shells sit on the counter below.
-- **New agent:** + New (top right, or on a room) lists what Herdr's own New menu lists: Terminal, the agents installed on that machine, and two that aren't (greyed out). A new agent shows in its room at once and is selected. One that hasn't reported to Herdr yet, such as Codex waiting for you to sign in, opens as its live terminal.
+- **New agent:** + New (top right, or on a room, which fills in its computer and folder) asks for a building, an agent, a folder and a first task. It lists what Herdr's own New menu lists: Terminal, the agents installed on that machine, and two that aren't (greyed out). The agent starts in a new space, shows in its room at once and is selected. One that hasn't reported to Herdr yet, such as Codex waiting for you to sign in, opens as its live terminal. A plain **Terminal** shows on that room's counter, and a click opens it, live, over the right panel (End stops it).
 - **Needs you:** agents waiting for an answer are listed at the top.
   - A Claude Code question shows with its choices, and a click answers it in the agent's terminal. Several questions come one at a time, with a tab for each, as in the terminal: tick boxes where it allows several answers, then Next, and Submit at the end. **< Back** goes to the question before; your earlier answer is marked. The last choice opens a box for your own answer (what you type in the message box goes there too), and a permission's "No, and tell Claude…" does the same. The card follows the agent's screen (`hc read`, once a second while it asks), so it always matches what the terminal shows.
   - A permission request shows its command, with Yes / Yes, don't ask again / No.
-- **Click anyone** to see their activity, as in the Agents panel: every step with its output and diffs. Under its name: the model, how full its context is (tokens of the model's window: 1M when your Claude Code model setting ends in `[1m]`, else 200k), and **Compact**, which sends `/compact` (queued while it works). Its latest reply opens in full; earlier long ones show their start and a Show more. Drag across what it said or a step's output to select it, then **Copy selection** (above the steps) puts it on the clipboard. You can also message a main agent in a multi-line box: the text is typed into its terminal (`hc send`). Enter sends and Shift+Enter starts a new line. Typing `/` lists Claude Code's commands as you type, with that agent's skills and plugin commands (from its machine and folder): Up and Down choose, Tab or Enter fills it in, Esc closes the list. A slash command's own output shows in the activity as **Cmd**. While it works, Enter queues the message: a small process waits until the agent is done, then sends it, even if you leave the overview. Ctrl+Enter sends now, and the Send button becomes **Stop** (Esc in its terminal). **End agent** (click twice) ends it with its subagents and shells. While it asks, what you type goes in as "something else". Paste an image (Cmd-V) into the box to send it along: it's copied beside the agent (`hc put`) and its path goes in the message.
+- **Click anyone** to see their activity, as in the Agents panel: every step with its output and diffs.
+  - Under its name: the model, how full its context is (tokens of the model's window: 1M when your Claude Code model setting ends in `[1m]`, else 200k), and **Compact**, which sends `/compact` (queued while it works).
+  - Its latest reply opens in full; earlier long ones show their start and a Show more.
+  - Drag across what it said or a step's output to select it, then **Copy selection** (above the steps) puts it on the clipboard.
+  - A slash command's own output shows as **Cmd**, not as a message from you.
+- **Message a main agent** in a multi-line box: the text is typed into its terminal (`hc send`).
+  - Enter sends and Shift+Enter starts a new line. While it works, Enter queues the message: a small process waits until the agent is done, then sends it, even if you leave the overview. Ctrl+Enter sends now, and the Send button becomes **Stop** (Esc in its terminal).
+  - Typing `/` lists Claude Code's commands as you type, with that agent's skills and plugin commands (from its machine and folder): Up and Down choose, Tab or Enter fills it in, Esc closes the list.
+  - While it asks, what you type goes in as its own answer.
+  - Paste an image (Cmd-V) into the box to send it along: it's copied beside the agent (`hc put`) and its path goes in the message.
+  - **End agent** (click twice) ends it with its subagents and shells.
 - **A shell's page:** a shell that serves a page (`localhost:3000` in its output) shows that address, with **Copy URL**. On another machine it's that machine's localhost: **Forward** brings it to this Mac.
 - **Ports, as in VS Code:** **Ports** on another machine's sign lists the ports your processes listen on there (Docker's and the system's are left out), each with **Forward**. A forwarded port opens on this Mac as `localhost:<port>` (the next free number if that one is taken), only for you: it's `ssh -N -L` with your ssh key, nothing is opened to the network. Open, Copy and Stop sit beside it, and any other port can be forwarded by number. Forwards keep running until you stop them.
-- **New agent:** pick a building, an agent that's installed there, a folder and a first task. It starts in a new space and walks into that room. Each room's **+ New** opens it with that computer and folder filled in. Pick **Terminal** instead of an agent for a plain shell: it shows as a terminal on that room's counter, and a click opens it, live, over the right panel (End stops it).
 - **Switch** returns to the layout you came from.
 - **Resize:** drag the bar between the city and the panel (double-click it for the default width); it's remembered. The message box grows as you type.
 - **Pixel notifications:** Herdr's toasts in the bottom corner (an agent finished, an agent needs you) become small night-city cards. Each card shows that agent's face, a "Done!" or "Needs you" tag, and its folder and computer. A click goes to the agent. They stack at the bottom left (once the overview has been opened, so it knows the window's size; until then they stay at Herdr's bottom right). The layout's `"toast": "glance-overview"` turns them on.
