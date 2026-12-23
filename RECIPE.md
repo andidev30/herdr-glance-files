@@ -6,7 +6,7 @@ A Files panel that works like VS Code's explorer. The focused pane's folder is a
 
 ## What you see
 
-Four mods and one icon pack: `glance-files` (the panel), `glance-menu` (the right-click popup), `glance-viewer` (the file tab), `glance-tabs` (the tab bar, slanting preview tabs) and `better-icons` (munza's Material Icon Theme pack, bundled unchanged). All colors are `theme()` names, so everything follows the user's theme.
+Four mods and one icon pack for Files (and `glance-agents`, below): `glance-files` (the panel), `glance-menu` (the right-click popup), `glance-viewer` (the file tab), `glance-tabs` (the tab bar, slanting preview tabs) and `better-icons` (munza's Material Icon Theme pack, bundled unchanged). All colors are `theme()` names, so everything follows the user's theme.
 
 **Files panel (`glance-files`)**, top to bottom:
 
@@ -184,3 +184,39 @@ Four mods and one icon pack: `glance-files` (the panel), `glance-menu` (the righ
   - Changing the file from a terminal first shows "Changed on disk".
 - **Closing:** `ctrl-w` with unsaved edits asks Save / Don't save / Cancel.
 - **The menu:** right-clicking a local file opens a 230×245px menu with 7 items, and "Copy relative path" copies the tree-relative path.
+
+## Glance Agents
+
+**What you see.** `glance-agents` is a block in the panel stack that holds Files (id `glance-agents`, props `{bare: true}`). `glance-tabs` adds an **Agents** button that selects it, with a badge counting the focused agent's `records` in state `working`.
+
+Top to bottom:
+- A header: "Agents", a status dot, and the session's name.
+- The office, as wide as the panel:
+  - the top band: a wall with two skyline windows (day, dusk or night by the hour) and an LED clock; the main agent's desk on the left; a meeting table in the middle when there is room; a board on the right counting who's working, the shells and who's done;
+  - the desks: four or more per row (84px or wider), three rows high by default, then scrolling. A desk is drawn only where a subagent works;
+  - the bottom band: background shells as CRT terminals in a strip that scrolls sideways, a coffee machine and a water cooler, and the lounge sofa with up to three finished subagents, "+N" and a "LOUNGE · N" link.
+- A 10px divider. Dragging it sets the desks' height, between 24px and what leaves the card 140px; a double-click resets it.
+- The card for whoever is selected:
+  - a one-line header: avatar, title, type, status pill, elapsed time and context tokens;
+  - **Activity:** a timeline, with consecutive Read, Grep and Glob calls folded into one row and "Show 40 earlier" paging;
+  - **Files changed:** files merged per path and grouped per folder, with their diffs;
+  - for a shell: its command and log;
+  - for the lounge: everyone who finished.
+
+**Where the data comes from.**
+- The focused agent: `focused().agent`, a Claude Code terminal (`report.app === "claude-code"`). The panel keeps the last one while focus is elsewhere.
+- What still runs: its `records`; ids starting with `a` are subagents and with `b` are shells.
+- The rest: `probe.py`, run as `python3 -c <script> <mode> <pid> …` with `exec` (`on` = the address's machine). It reads only:
+  - `~/.claude/sessions/<foreground pid>.json` for the session id;
+  - `~/.claude/projects/*/<session>.jsonl` and `<session>/subagents/agent-*.jsonl` (+ `.meta.json`: description, agentType, finished);
+  - `/tmp/claude-<uid>/*/*/tasks/<shell id>.output` for shell output. A shell's command is found by grepping the transcripts for its id, including `call-started` lines.
+- Modes:
+  - `summary` every 3s;
+  - `steps` every 2.5s for the selected agent; it answers `{same: true}` while the file size is unchanged;
+  - `shell` for a selected shell.
+- All polling stops while the panel isn't the shown child of an unhidden `panel`, or the window isn't visible.
+
+**Motion.** `motion.js` holds `{on, tick}`. A 250ms timer advances `tick` only while `on`; `on` means someone works and `window().active`. Every moving piece derives its pose from `step(n)`. Avoid `.loop()`: a single smooth loop makes Herdr redraw the window at 60 fps (measured ~28% CPU, against ~21% stepped and ~13% still). Walking between places uses `transition("left"/"top")` once per move.
+
+**Done when** `herdr-app check` passes for `glance-agents`, and a running subagent shows at a desk within 3s, then walks to the sofa when its meta says `finished`.
+

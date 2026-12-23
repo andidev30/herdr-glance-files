@@ -1,6 +1,13 @@
-# Glance Files
+# Glance: Files and Agents for Herdr
 
-A Files panel for the [Herdr](https://herdr.dev) desktop app that feels like VS Code's explorer. The tree shows Material Icon Theme icons and git marks. A click opens the file in a preview tab, which the next click reuses. Files on another machine can be edited and saved too.
+Two panels for the [Herdr](https://herdr.dev) desktop app, on the tab bar's right:
+
+- **Glance Files:** a Files panel that feels like VS Code's explorer. The tree shows Material Icon Theme icons and git marks. A click opens the file in a preview tab, which the next click reuses. Files on another machine can be edited and saved too.
+- **Glance Agents:** the focused Claude Code agent as a small pixel-art office, with its subagents at desks and its background shells as terminals. Click anyone to see what they're doing.
+
+What changed and when: [CHANGELOG.md](CHANGELOG.md).
+
+## Glance Files
 
 ![Glance Files](preview.png)
 
@@ -22,8 +29,8 @@ A Files panel for the [Herdr](https://herdr.dev) desktop app that feels like VS 
 
 An **Agents** button beside Files and Changes opens a small pixel-art office for the focused Claude Code agent. Its badge counts the subagents and background shells still running.
 
-- **The main agent** sits at the front desk: typing while it works, dozing while it waits for you.
-- **Subagents** each get a desk while they work, and walk over to the lounge sofa when they finish.
+- **The main agent** sits at the front desk: typing while it works, dozing while it waits for you. A board beside it counts who's working, the shells and who's done.
+- **Subagents** get a briefing at the meeting table, walk to a desk of their own, and walk over to the lounge sofa when they finish. A desk stands only while someone works at it.
 - **Background shells** are retro terminals.
 - **Click anyone** to see it in the card under the office:
   - the task it was given, and each step (Read, Grep, Edit, Bash…) with its output or diff;
@@ -32,6 +39,7 @@ An **Agents** button beside Files and Changes opens a small pixel-art office for
 - **Many agents:** desks scroll past three rows, shells scroll sideways, and the lounge lists everyone who finished.
 - **Layout:** the office fills the panel's width. Drag the bar under it to give the card more room; double-click the bar to reset.
 - **Remote agents:** works for agents on remote Herdr machines too. It reads only while the panel is shown.
+- **Light on the CPU:** the office moves in pixel-art steps, four a second, only while someone works and the Herdr window is in front. Otherwise it stands still.
 
 It needs `python3` on the machine where Claude Code runs.
 
