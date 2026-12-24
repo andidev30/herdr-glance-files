@@ -1,10 +1,14 @@
-# Glance Files
+# Glance: Files, Agents and Overview
 
-A Files panel that works like VS Code's explorer. The focused pane's folder is a tree you expand one folder at a time. Every row has a full-colour Material Icon Theme icon, and changed files carry a git letter. A single click opens the file in a preview tab: its name is slanted, and the next single click shows another file in the same tab. A double-click, switching to Edit or typing keeps the tab. Files open read-first: code colored with line numbers, Markdown rendered with its frontmatter as a properties card. Edit and `cmd-s` save, also for files on another Herdr machine. Right-click a row for a small menu of open, reveal, copy-path and new-terminal actions.
+Two panels and an overview for the Herdr window. Glance Files is a Files panel like VS Code's explorer: Material icons, git letters, preview tabs, and editing, also on other machines. Glance Agents shows the focused Claude Code agent as a small pixel-art office, with its subagents at desks and its background shells as terminals. The Agents overview shows every connected computer as a pixel city at night: answer agents' questions, send them messages, start new ones.
 
 ![Glance Files](preview.png)
 
+The sections up to Done when are Glance Files. [Glance Agents](#glance-agents) and the [Agents overview](#agents-overview) follow, each with its own.
+
 ## What you see
+
+A Files panel that works like VS Code's explorer. The focused pane's folder is a tree you expand one folder at a time. Every row has a full-colour Material Icon Theme icon, and changed files carry a git letter. A single click opens the file in a preview tab: its name is slanted, and the next single click shows another file in the same tab. A double-click, switching to Edit or typing keeps the tab. Files open read-first: code colored with line numbers, Markdown rendered with its frontmatter as a properties card. Edit and `cmd-s` save, also for files on another Herdr machine. Right-click a row for a small menu of open, reveal, copy-path and new-terminal actions.
 
 Four mods and one icon pack for Files (and `glance-agents`, below): `glance-files` (the panel), `glance-menu` (the right-click popup), `glance-viewer` (the file tab), `glance-tabs` (the tab bar, slanting preview tabs) and `better-icons` (munza's Material Icon Theme pack, bundled unchanged). All colors are `theme()` names, so everything follows the user's theme.
 
