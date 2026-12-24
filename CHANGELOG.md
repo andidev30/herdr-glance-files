@@ -3,6 +3,7 @@
 ## 2026-12-24: What the agent is doing right now
 
 - While a Claude Code agent works, a line under its activity shows what its terminal says: `✻ Forming… 17s · ↓ 1.7k tokens`. It shows right after you send a message, before the first step, when it used to look as if nothing happened. A subagent shows Thinking… or Working….
+- A click on a notification selects its agent in the city. In other layouts it opens the agent's tab, as before; the overview has no tabs, so there it seemed to do nothing.
 - The agent's background shells are listed under its activity, by name. A click opens the shell's output.
 - A shell's page shows its title and full command. When the command sends its output to a file (`… > run.log 2>&1`), the page shows the end of that file; it used to say Reading… forever.
 - Fixed: a message sent while Claude Code works (Ctrl+Enter) didn't show in the activity. It shows at once as a Task, marked as waiting until the agent takes it up.

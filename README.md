@@ -78,7 +78,7 @@ The **Overview** button on the tab bar opens a layout of its own. Its badge coun
   - **Changes** lists the uncommitted files with their diffs, and commits them all (`git add -A`, then `git commit`).
 - **Switch** returns to the layout you came from.
 - **Resize:** drag the bar between the city and the panel (double-click it for the default width); it's remembered. The message box grows as you type.
-- **Pixel notifications:** Herdr's toasts in the bottom corner (an agent finished, an agent needs you) become small night-city cards. Each card shows that agent's face, a "Done!" or "Needs you" tag, and its folder and computer. A click goes to the agent. They stack at the bottom left (once the overview has been opened, so it knows the window's size; until then they stay at Herdr's bottom right). The layout's `"toast": "glance-overview"` turns them on.
+- **Pixel notifications:** Herdr's toasts in the bottom corner (an agent finished, an agent needs you) become small night-city cards. Each card shows that agent's face, a "Done!" or "Needs you" tag, and its folder and computer. A click goes to the agent: its tab, or in the overview the agent itself, selected in the city. They stack at the bottom left (once the overview has been opened, so it knows the window's size; until then they stay at Herdr's bottom right). The layout's `"toast": "glance-overview"` turns them on.
 
 It reuses `glance-agents`' `probe.py`.
 

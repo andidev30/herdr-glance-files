@@ -49,6 +49,8 @@ const CMDS_MS = 60000, LOOK_MS = 3000;
 const DIALOG_KEY = "glance-overview:dialog";
 const WIN_KEY = "glance-overview:window", TOASTS_KEY = "glance-overview:toasts";
 const TOAST_W = 360, TOAST_H = 76;
+// From a clicked notification: whom to show, { id, address }.
+const PICK_KEY = "glance-overview:pick";
 const SEL_KEY = "glance-overview:sel", DRAFT_KEY = "glance-overview:draft";
 // Forwarded ports, "<machine>:<port>" -> { machine, rport, lport, pid, target, name }.
 const FWD_KEY = "glance-overview:forwards";
@@ -169,7 +171,7 @@ export default class GlanceOverview extends View {
     this.fill = null;          // what fills the selected agent's context: { address, ctx, data }
     this.fillOpen = null;      // the agent whose Context card is open
     this.fillMore = new Set(); // its lists shown in full
-    this.form = null; this.lastNew = shared(NEW_KEY) ?? null; this.lastTerm = shared(TERM_KEY)?.id; this.lastShut = shared(DIALOG_KEY)?.id;
+    this.form = null; this.lastNew = shared(NEW_KEY) ?? null; this.lastTerm = shared(TERM_KEY)?.id; this.lastPick = shared(PICK_KEY)?.id; this.lastShut = shared(DIALOG_KEY)?.id;
     this.dialog = null;        // the agent whose dialog (/mcp, /plugin…) shows over the panel
     this.look(LOOK_MS);        // one may have been left open
     this.note = null;
@@ -252,6 +254,8 @@ export default class GlanceOverview extends View {
       if (n !== this.lastNew) { this.lastNew = n; if (n) this.openForm(cx); }
       const term = shared(TERM_KEY);
       if (term && term.id !== this.lastTerm) { this.lastTerm = term.id; this.startTerminal(term.machine ?? null, term.folder, cx); }
+      const pick = shared(PICK_KEY);
+      if (pick && pick.id !== this.lastPick) { this.lastPick = pick.id; this.show(pick.address, cx); }
       // Close on a dialog's title bar.
       const shut = shared(DIALOG_KEY);
       if (shut && shut.id !== this.lastShut) { this.lastShut = shut.id; this.closeDialog(shut.address, cx); }
@@ -871,6 +875,21 @@ export default class GlanceOverview extends View {
     });
   }
 
+  // Selects whoever runs there: the agent, or its terminal while it hasn't reported yet.
+  show(address, cx) {
+    const t = terminals().find(x => x.address === address && x.state === "live");
+    if (!t || (this.sel?.kind !== "sub" && this.sel?.kind !== "shell" && this.sel?.address === address)) return;
+    this.select({ kind: t.agent || t.report?.app ? "agent" : "term", address }, cx);
+  }
+
+  // A click on a notification. Its own action opens the agent's tab; the overview has no tabs, so
+  // there the agent is selected in the city instead.
+  openToast(p, address) {
+    if (address && shared("layout") === LAYOUT && terminals().some(x => x.address === address && x.state === "live")) setShared(PICK_KEY, { id: `${Date.now()}-${address}`, address });
+    else if (p.action?.name) run(p.action.name, p.action.args ?? {});
+    closeOverlay(p.overlay);
+  }
+
   openTerminal(address) {
     run("layout.switch", { name: shared(FROM_KEY) || "main-files" });
     run("agent.focus", { terminal: address });
@@ -1185,7 +1204,7 @@ export default class GlanceOverview extends View {
       .bg(C.panel).border_3().border_color(C.line).text_color(C.ink).cursor_pointer()
       .hover(s => s.bg(C.head))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click(() => { if (p.action?.name) run(p.action.name, p.action.args ?? {}); closeOverlay(p.overlay); })
+      .on_click(() => this.openToast(p, address))
       .child(div().absolute().left(0).top(0).bottom(0).w(5).bg(color))
       .child(div().flex_none().w(56).h(44).ml(2).flex().items_end().justify_center().bg(C.room).border_2().border_color(C.line2).overflow_hidden().child(face))
       .child(div().flex_1().min_w(0).flex().flex_col().gap(3)
