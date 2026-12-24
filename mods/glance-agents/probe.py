@@ -11,6 +11,7 @@ from datetime import datetime
 HOME = os.path.expanduser("~")
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 MAX_STEPS = 300
+MAX_TEXT = 20000   # of one message; the panels fold long ones themselves
 # Colors and links in what a terminal was sent.
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
@@ -25,6 +26,12 @@ def ms(ts):
         return int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() * 1000)
     except Exception:
         return None
+
+
+def prose(s):
+    """A message in full. One past MAX_TEXT says how much is missing, so a cut never looks like the end."""
+    s = s.strip()
+    return s if len(s) <= MAX_TEXT else f"{s[:MAX_TEXT].rstrip()}…\n\n({len(s) - MAX_TEXT:,} more characters: see the terminal)"
 
 
 def tail_lines(path, size):
@@ -238,7 +245,7 @@ def parse(lines, cwd, main):
                 s = (p if isinstance(p, str) else result_text(p) or "[image]").strip()
                 if s and not s.startswith("<"):
                     stamp = taken.pop(p if isinstance(p, str) else "", None) or a.get("timestamp") or d.get("timestamp", "")
-                    steps.append({"id": f"q-{stamp}", "tool": "Task", "text": s[:1200], "at": ms(stamp) or 0, "from": "From you" if main else None})
+                    steps.append({"id": f"q-{stamp}", "tool": "Task", "text": prose(s), "at": ms(stamp) or 0, "from": "From you" if main else None})
             continue
         if t not in ("user", "assistant") or d.get("isMeta") or d.get("isCompactSummary"):
             continue
@@ -253,7 +260,7 @@ def parse(lines, cwd, main):
                     m = re.search(r"<command-name>(.*?)</command-name>", s, re.S)
                     g = re.search(r"<command-args>(.*?)</command-args>", s, re.S)
                     if m:
-                        steps.append({"id": d.get("uuid"), "tool": "Task", "text": (m.group(1).strip() + " " + (g.group(1).strip() if g else "")).strip()[:1200], "at": at, "from": "From you" if main else None})
+                        steps.append({"id": d.get("uuid"), "tool": "Task", "text": prose(m.group(1).strip() + " " + (g.group(1) if g else "")), "at": at, "from": "From you" if main else None})
                     continue
                 # A shell command you typed with !, and its output (escaped, unlike the command).
                 m = re.match(r"<bash-input>(.*)</bash-input>$", s, re.S)
@@ -278,10 +285,10 @@ def parse(lines, cwd, main):
                     s = ANSI.sub("", o.group(1) if o else s).strip()
                     s = re.sub(r"^Compacted \(ctrl\+o[^)]*\)", lambda _: "Compacted" + was, s)
                     if s:
-                        steps.append({"id": d.get("uuid"), "tool": "Cmd", "text": s[:1200], "at": at})
+                        steps.append({"id": d.get("uuid"), "tool": "Cmd", "text": prose(s), "at": at})
                     continue
                 if s and not s.startswith(("<", "Caveat:", "This session is being continued")):
-                    steps.append({"id": d.get("uuid"), "tool": "Task", "text": s[:1200], "at": at, "from": "From you" if main else None})
+                    steps.append({"id": d.get("uuid"), "tool": "Task", "text": prose(s), "at": at, "from": "From you" if main else None})
                 continue
             for x in c or []:
                 if not isinstance(x, dict):
@@ -294,7 +301,7 @@ def parse(lines, cwd, main):
                 elif x.get("type") == "text":
                     s = x.get("text", "").strip()
                     if s and not s.startswith("<") and not s.startswith("[Request interrupted"):
-                        steps.append({"id": d.get("uuid"), "tool": "Task", "text": s[:1200], "at": at, "from": "From you" if main else None})
+                        steps.append({"id": d.get("uuid"), "tool": "Task", "text": prose(s), "at": at, "from": "From you" if main else None})
             continue
         for i, x in enumerate(c or []):
             if not isinstance(x, dict):
@@ -312,14 +319,14 @@ def parse(lines, cwd, main):
                     st["prose"] = True
                 if name == "SubagentHandback":
                     st["tool"] = "Result"
-                    st["text"] = (inp.get("message") or "").strip()[:2000]
+                    st["text"] = prose(inp.get("message") or "")
                     st["running"] = False
                 steps.append(st)
                 pending[x.get("id")] = st
             elif k == "thinking" and (x.get("thinking") or "").strip():
-                steps.append({"id": f'{d.get("uuid")}-{i}', "tool": "Think", "text": x["thinking"].strip()[:600], "at": at})
+                steps.append({"id": f'{d.get("uuid")}-{i}', "tool": "Think", "text": prose(x["thinking"]), "at": at})
             elif k == "text" and (x.get("text") or "").strip():
-                steps.append({"id": f'{d.get("uuid")}-{i}', "tool": "Say", "text": x["text"].strip()[:1200], "at": at})
+                steps.append({"id": f'{d.get("uuid")}-{i}', "tool": "Say", "text": prose(x["text"]), "at": at})
     # Stopped before it wrote its output: it's over once something came after it.
     for s in steps[:-1]:
         if s.get("own") and s["running"]:
@@ -329,7 +336,7 @@ def parse(lines, cwd, main):
     last = max((s["at"] for s in steps if s["tool"] == "Task"), default=0)
     for stamp, text in queue:
         if main and text.strip() and not text.lstrip().startswith("<") and (ms(stamp) or 0) >= last:
-            steps.append({"id": f"q-{stamp}", "tool": "Task", "text": text.strip()[:1200], "at": ms(stamp) or 0, "from": "From you · waits for the step it's on"})
+            steps.append({"id": f"q-{stamp}", "tool": "Task", "text": prose(text), "at": ms(stamp) or 0, "from": "From you · waits for the step it's on"})
     for s in steps:
         s.pop("cwd", None)
         s.pop("name", None)

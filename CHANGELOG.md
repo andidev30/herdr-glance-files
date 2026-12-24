@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-24: Long messages in full
+
+- Fixed: the activity cut every message at 1,200 characters without saying so (thinking at 600), also when it was opened in full. A reply now shows to its end. One past 20,000 characters says how much is missing.
+- The Agents overview's layout file moved from `layouts/` to `extras/`, so that herdr.dev lists this repo with its mods. `./sync.sh install` works as before.
+
 ## 2026-12-24: What the agent is doing right now
 
 - While a Claude Code agent works, a line under its activity shows what its terminal says: `✻ Forming… 17s · ↓ 1.7k tokens`. It shows right after you send a message, before the first step, when it used to look as if nothing happened. A subagent shows Thinking… or Working….
