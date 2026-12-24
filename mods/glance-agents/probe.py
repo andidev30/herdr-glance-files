@@ -5,12 +5,14 @@
 #   context <pid>                what fills the main agent's context, as /context
 #   shell   <pid> <shellId>      a background shell's command and the end of its output
 #   many    <pid:shellId+shellId,...>  a short summary of several sessions at once (the overview)
-import glob, html, json, os, re, sys
+import functools, glob, html, json, os, re, sys
 from datetime import datetime
 
 HOME = os.path.expanduser("~")
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 MAX_STEPS = 300
+# Colors and links in what a terminal was sent.
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
 
 def out(v):
@@ -202,9 +204,16 @@ def finish(step, r, content, is_error):
 
 def parse(lines, cwd, main):
     """Transcript lines -> timeline steps (oldest first)."""
-    steps, pending, own, queue, taken = [], {}, None, [], {}
+    steps, pending, own, queue, taken, was = [], {}, None, [], {}, ""
     for d in lines:
         t = d.get("type")
+        # The context was compacted: by /compact, whose own output follows, or by itself.
+        if t == "system" and d.get("subtype") == "compact_boundary":
+            m = d.get("compactMetadata") or {}
+            was = f", was {round(m['preTokens'] / 1000)}k tokens" if m.get("preTokens") else ""
+            if m.get("trigger") == "auto":
+                steps.append({"id": d.get("uuid"), "tool": "Cmd", "text": f"Compacted by itself{was}", "at": ms(d.get("timestamp", "")) or 0})
+            continue
         # A message sent while it works waits in a queue. Taken up during the turn, it's written as an
         # attachment, not as a user message. Notes from Claude Code itself go the same way, in tags.
         if t == "queue-operation":
@@ -257,7 +266,7 @@ def parse(lines, cwd, main):
                     continue
                 if s.startswith(("<bash-stdout>", "<bash-stderr>")):
                     if own:
-                        std = {k: html.unescape(v) for k, v in re.findall(r"<bash-(stdout|stderr)>(.*?)</bash-\1>", s, re.S)}
+                        std = {k: html.unescape(ANSI.sub("", v)) for k, v in re.findall(r"<bash-(stdout|stderr)>(.*?)</bash-\1>", s, re.S)}
                         if std.get("stdout") == "(Bash completed with no output)":
                             std["stdout"] = ""
                         own["running"] = False
@@ -266,7 +275,8 @@ def parse(lines, cwd, main):
                     continue
                 o = re.search(r"<local-command-std(?:out|err)>(.*?)</local-command-std(?:out|err)>", s, re.S)
                 if o or d.get("rowSource") == "local":
-                    s = (o.group(1) if o else s).strip()
+                    s = ANSI.sub("", o.group(1) if o else s).strip()
+                    s = re.sub(r"^Compacted \(ctrl\+o[^)]*\)", lambda _: "Compacted" + was, s)
                     if s:
                         steps.append({"id": d.get("uuid"), "tool": "Cmd", "text": s[:1200], "at": at})
                     continue
@@ -329,15 +339,43 @@ def parse(lines, cwd, main):
     return steps[-MAX_STEPS:]
 
 
+def reply_size(d):
+    """What the agent held after this reply, or 0 when the line isn't one that says so (an API error
+    counts nothing)."""
+    m = (d.get("message") or {}) if d.get("type") == "assistant" else {}
+    u = m.get("usage") if m.get("model") not in (None, "<synthetic>") else None
+    return sum(u.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")) if u else 0
+
+
+def with_reply(lines, path):
+    """These last lines, or as many more as it takes to have a reply among them. The first request
+    after compacting alone can write over a megabyte."""
+    for mb in (1, 4, 16):
+        if not path or any(map(reply_size, lines)):
+            break
+        lines = tail_lines(path, mb * 1024 * 1024)
+    return lines
+
+
+def compacted(lines, path):
+    """What the agent holds when it compacted after its last reply, or None. The next reply says it
+    exactly. Until then: what's left of the conversation, which Claude Code notes, and what every
+    request carries besides it, estimated."""
+    for d in reversed(lines):
+        if reply_size(d):
+            return None
+        if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
+            left = (d.get("compactMetadata") or {}).get("postTokens")
+            p = context_parts(path) if left and path else None
+            model = next((x["message"]["model"] for x in reversed(lines) if reply_size(x)), "")
+            return left + sum(fixed_parts(p, model)[0].values()) if p else left
+    return None
+
+
 def usage(lines, path=None):
     """Context size after the last reply: what the agent holds now."""
-    if path and not any(d.get("type") == "assistant" for d in lines):
-        lines = tail_lines(path, 1024 * 1024)
-    for d in reversed(lines):
-        u = (d.get("message") or {}).get("usage") if d.get("type") == "assistant" else None
-        if u:
-            return sum(u.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-    return 0
+    lines = with_reply(lines, path)
+    return compacted(lines, path) or next(filter(None, map(reply_size, reversed(lines))), 0)
 
 
 def tokens(value):
@@ -373,22 +411,22 @@ def context_windows(model, ctx, version, settings):
 
 def model_info(lines, path=None):
     """The model of the last reply, its context now (tokens sent with it plus its
-    reply), the size it compacts at (window) and the model's whole window (max)."""
-    if path and not any(d.get("type") == "assistant" for d in lines):
-        lines = tail_lines(path, 1024 * 1024)
+    reply), the size it compacts at (window) and the model's whole window (max). Just
+    compacted, the size is an estimate until its next reply (about)."""
+    lines = with_reply(lines, path)
+    now = compacted(lines, path)
     for d in reversed(lines):
-        m = d.get("message") or {}
-        u = m.get("usage") if d.get("type") == "assistant" else None
-        if not u or m.get("model") in (None, "<synthetic>"):
+        ctx = reply_size(d)
+        if not ctx:
             continue
-        ctx = sum(u.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        m, ctx = d["message"], now or ctx
         try:
             settings = json.load(open(os.path.join(CLAUDE, "settings.json")))
         except Exception:
             settings = {}
         version = tuple(int(n) for n in re.findall(r"\d+", str(d.get("version") or "999"))[:3])
         window, full = context_windows(m["model"], ctx, version, settings if isinstance(settings, dict) else {})
-        return {"model": m["model"], "ctx": ctx, "window": window, "max": full}
+        return {"model": m["model"], "ctx": ctx, "window": window, "max": full, **({"about": True} if now else {})}
     return None
 
 
@@ -399,16 +437,18 @@ CONTEXT_MARKS = [b'"%s"' % t for t in (b"prompt_snapshot", b"skill_listing", b"m
                                        b"deferred_tools_delta", b"deferred_tools_record", b"instructions", b"api-request-shape", b"compact_boundary")]
 
 
+@functools.lru_cache(maxsize=1)
 def context_parts(path):
     """What the main agent's requests carry besides the conversation, as its transcript
-    records it. Claude Code records all of it again after compacting."""
+    records it. Claude Code records all of it again after compacting, some with the next request:
+    until then, that's as it was before."""
     def fresh():
         return {"system": 0, "tools": {}, "extra": {}, "skills": {}, "instructions": {}, "agents": {}, "memory": {}, "deferred": set()}
 
     def size(tool):
         return len(json.dumps({k: tool.get(k) for k in ("name", "description", "input_schema")}, ensure_ascii=False, separators=(",", ":")))
 
-    p, seen = fresh(), False
+    p, old, seen = fresh(), None, False
     with open(path, "rb") as f:
         for raw in f:
             if not any(m in raw for m in CONTEXT_MARKS):
@@ -420,7 +460,7 @@ def context_parts(path):
             if d.get("isSidechain"):
                 continue
             if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
-                p = fresh()
+                old, p = p, fresh()
             if d.get("type") == "api-request-shape" and not p["tools"]:
                 p["tools"] = {t["name"]: size(t) for t in (d.get("shape") or {}).get("tools") or [] if t.get("name")}
             a = d.get("attachment") if d.get("type") == "attachment" else None
@@ -454,7 +494,25 @@ def context_parts(path):
                 p["extra"].update((x["name"], size(x)) for x in a.get("entries") or [] if x.get("name"))
             elif kind == "instructions":
                 p["memory"] = {x.get("path") or "?": len(x.get("content") or "") for x in a.get("files") or []}
+    if old and not p["system"]:
+        p.update({k: p[k] or old[k] for k in ("system", "tools", "memory", "skills", "instructions", "agents")})
     return p if seen else None
+
+
+def fixed_parts(p, model):
+    """(tokens by category but Messages, the lists behind them, the loaded tools), estimated."""
+    m = re.search(r"claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?", model)
+    old = bool(m) and (int(m.group(1)), int(m.group(2) or 0)) < ((4, 7) if "opus" in model else (5, 0))
+    est = lambda chars, per: round(chars / per * (0.75 if old else 1))
+    is_mcp = lambda n: n.startswith("mcp__")
+    tools = {**p["extra"], **p["tools"]}
+    rows = lambda d, per: sorted(([n, est(c, per)] for n, c in d.items()), key=lambda x: -x[1])
+    lists = {"mcp": rows({n: c for n, c in tools.items() if is_mcp(n)}, MCP_JSON), "memory": rows(p["memory"], MEMORY),
+             "agents": rows(p["agents"], PROSE), "skills": rows(p["skills"], PROSE)}
+    total = lambda rows: sum(n for _, n in rows)
+    parts = {"mcp": total(lists["mcp"]), "tools": est(sum(c for n, c in tools.items() if not is_mcp(n)), TOOL_JSON), "system": est(p["system"], PROSE),
+             "skills": total(lists["skills"]), "instructions": est(sum(p["instructions"].values()), SERVER_TEXT), "memory": total(lists["memory"]), "agents": total(lists["agents"])}
+    return parts, lists, tools
 
 
 def compacts_itself(settings):
@@ -477,24 +535,14 @@ def context(path):
     p = context_parts(path)
     if not p:
         return info
-    m = re.search(r"claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?", info["model"])
-    old = bool(m) and (int(m.group(1)), int(m.group(2) or 0)) < ((4, 7) if "opus" in info["model"] else (5, 0))
-    est = lambda chars, per: round(chars / per * (0.75 if old else 1))
-    is_mcp = lambda n: n.startswith("mcp__")
-    tools = {**p["extra"], **p["tools"]}
-    rows = lambda d, per: sorted(([n, est(c, per)] for n, c in d.items()), key=lambda x: -x[1])
-    lists = {"mcp": rows({n: c for n, c in tools.items() if is_mcp(n)}, MCP_JSON), "memory": rows(p["memory"], MEMORY),
-             "agents": rows(p["agents"], PROSE), "skills": rows(p["skills"], PROSE)}
-    total = lambda rows: sum(n for _, n in rows)
-    parts = {"mcp": total(lists["mcp"]), "tools": est(sum(c for n, c in tools.items() if not is_mcp(n)), TOOL_JSON), "system": est(p["system"], PROSE),
-             "skills": total(lists["skills"]), "instructions": est(sum(p["instructions"].values()), SERVER_TEXT), "memory": total(lists["memory"]), "agents": total(lists["agents"])}
+    parts, lists, tools = fixed_parts(p, info["model"])
     parts["messages"] = max(0, info["ctx"] - sum(parts.values()))
     waiting, servers = p["deferred"] - set(tools), {}
     for n in waiting:
-        if is_mcp(n):
+        if n.startswith("mcp__"):
             server = n.split("__")[1]
             servers[server] = servers.get(server, 0) + 1
-    lists["later"] = sorted([n, None] for n in waiting if not is_mcp(n))
+    lists["later"] = sorted([n, None] for n in waiting if not n.startswith("mcp__"))
     lists["deferred"] = sorted(([k, v] for k, v in servers.items()), key=lambda x: (-x[1], x[0]))
     try:
         settings = json.load(open(os.path.join(CLAUDE, "settings.json")))
@@ -798,7 +846,7 @@ def main():
     if mode == "summary":
         tl = tail_lines(s["transcript"], 256 * 1024) if s.get("transcript") else []
         out({"session": {k: s.get(k) for k in ("sessionId", "name", "cwd", "startedAt", "status", "updatedAt")},
-             "main": {"step": last_step(tl, cwd), "tokens": usage(tl)},
+             "main": {"step": last_step(tl, cwd), "tokens": usage(tl, s.get("transcript"))},
              "subs": subagents(s, None),
              "shells": [find_shell(s, x) for x in arg.split(",") if x]})
     if mode == "steps":
@@ -813,7 +861,7 @@ def main():
         if known == size_now:
             out({"same": True})
         lines = tail_lines(path, size)
-        out({"steps": parse(lines, cwd, arg == "main"), "tokens": usage(lines), "size": size_now})
+        out({"steps": parse(lines, cwd, arg == "main"), "tokens": usage(lines, path), "size": size_now})
     if mode == "context":
         out(context(s["transcript"]) if s.get("transcript") else {"none": True})
     if mode == "shell":

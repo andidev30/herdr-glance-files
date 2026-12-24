@@ -3,6 +3,11 @@
 ## 2026-12-24: What the agent is doing right now
 
 - While a Claude Code agent works, a line under its activity shows what its terminal says: `✻ Forming… 17s · ↓ 1.7k tokens`. It shows right after you send a message, before the first step, when it used to look as if nothing happened. A subagent shows Thinking… or Working….
+- Compacting shows: `✻ Compacting conversation… 17s` under the activity, **Compacting** as the agent's status and on the button. It shows as soon as you send `/compact`, also when Claude Code had the summary ready and it takes no time.
+- The activity says when the context was compacted and how big it was (`Compacted, was 330k tokens`), also when Claude Code did it by itself, which didn't show at all.
+- Fixed: after compacting, the context bar kept the old size until the agent's next reply. It now drops within seconds, to an estimate marked `~`; the next reply gives the exact size.
+- Fixed: the context bar went away while the agent worked on its first reply after compacting, and could show 0 after a reply that counted no tokens.
+- Fixed: terminal color codes showed as text (`[2mCompacted…[22m`) in the output of slash commands and `!` commands.
 - A click on a notification selects its agent in the city. In other layouts it opens the agent's tab, as before; the overview has no tabs, so there it seemed to do nothing.
 - The agent's background shells are listed under its activity, by name. A click opens the shell's output.
 - A shell's page shows its title and full command. When the command sends its output to a file (`… > run.log 2>&1`), the page shows the end of that file; it used to say Reading… forever.

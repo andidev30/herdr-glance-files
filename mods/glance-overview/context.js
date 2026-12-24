@@ -54,6 +54,7 @@ function card(m, data, more, tone, C, PIX, onMore) {
     .child(div().flex().items_center().justify_between().pt(10).pb(6)
       .child(div().text_color(tone).child(`${Math.round(m.ctx / m.window * 100)}% used`))
       .child(div().text_color(C.muted).child(`${short(m.ctx)} / ${short(m.window)}`)))
+    .when(Boolean(m.about), el => el.child(div().pb(6).text_size(11).text_color(C.muted).whitespace_normal().child("Just compacted: an estimate until its next reply.")))
     .child(contextTrack("ctx-card-track", m, data, tone, C))
     .when(Boolean(list), el => el
       .child(div().flex().items_center().justify_between().pt(10).pb(8)
@@ -82,6 +83,6 @@ export function contextMeter(m, data, tone, state, C, PIX) {
   return Popover.new("ctx-pop").anchor("top_right").open(state.open).on_open_change(state.onOpen)
     .trigger(div().id("ctx-meter").w_full().flex().items_center().gap(8).cursor_pointer().hover(s => s.opacity(0.85))
       .child(div().flex_1().min_w(0).child(contextTrack("ctx-track", m, data, tone, C)))
-      .child(div().flex_none().text_color(tone === C.green ? C.muted : tone).child(`${Math.min(100, Math.round(m.ctx / m.window * 100))}% · ${Math.round(m.ctx / 1000)}k / ${short(m.window)}`)))
+      .child(div().flex_none().text_color(tone === C.green ? C.muted : tone).child(`${m.about ? "~" : ""}${Math.min(100, Math.round(m.ctx / m.window * 100))}% · ${Math.round(m.ctx / 1000)}k / ${short(m.window)}`)))
     .content(state.open ? card(m, data, state.more, tone, C, PIX, state.onMore) : div());
 }

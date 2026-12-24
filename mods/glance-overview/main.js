@@ -356,9 +356,9 @@ export default class GlanceOverview extends View {
   // What it's doing right now, as the line over Claude Code's input box. Until that's read, and for
   // a subagent (it has none), only that it thinks, or works when a step is running.
   busyLine(team, sub) {
-    const s = this.sent;
+    const s = this.sent, compacting = !sub && this.compacting(team);
     // Just sent: it takes a moment until Herdr hears that it works.
-    const just = !sub && s?.address === team.address && !s.failed && !s.plain && !/^[!/]/.test(s.text) && Date.now() - s.at < 4000;
+    const just = compacting || !sub && s?.address === team.address && !s.failed && !s.plain && !/^[!/]/.test(s.text) && Date.now() - s.at < 4000;
     const line = () => div().id("busy").flex_none().h(28).px(10).flex().items_center().gap(8).border_t_1().border_color(C.line).font_family(MONO).text_size(11.5);
     // Shells have rows of their own (shellRows); this is for a subagent that goes on.
     if (!sub && !just && team.leftover) return team.shells.length ? null : line().text_color(C.muted).child(`Done · ${team.leftover}`);
@@ -369,8 +369,28 @@ export default class GlanceOverview extends View {
     const running = this.activity?.key === this.key() && this.activity.steps?.at(-1)?.running;
     return line()
       .child(div().flex_none().w(12).text_color(C.accent).child(live?.glyph ?? "✻"))
-      .child(div().flex_none().max_w(260).truncate().text_color("#ffc46e").child(live?.text ?? (running || read ? "Working…" : "Thinking…")))
+      .child(div().flex_none().max_w(260).truncate().text_color("#ffc46e").child(live?.text ?? (compacting ? "Compacting conversation…" : running || read ? "Working…" : "Thinking…")))
       .child(div().flex_1().min_w(0).truncate().text_color(C.muted).child(live?.detail ?? ""));
+  }
+
+  // Its context is being compacted: its screen says so, or /compact was just sent. That may take a
+  // minute, or no time at all when Claude Code had the summary ready: then it shows until the
+  // command is in the activity.
+  compacting(team) {
+    if (this.live?.address === team.address && /^Compacting/.test(this.live.text ?? "")) return true;
+    const s = this.sent;
+    return s?.address === team.address && !s.failed && !s.plain && isClaude(team.t) && !team.needs && /^\/compact(\s|$)/.test(s.text)
+      && Date.now() - s.at < 8000 && !this.landed(s);
+  }
+
+  // The selected agent's steps.
+  stepsOf(address) { return this.activity?.key === `${address}|agent|` ? this.activity.steps ?? [] : []; }
+
+  // A sent message is in its activity as a Task: among the steps that came after it was sent (after),
+  // as the same words may have been sent before.
+  landed(m) {
+    const steps = this.stepsOf(m.address), from = m.after ? steps.findIndex(x => x.id === m.after) + 1 : 0;
+    return !m.failed && !m.plain && steps.slice(from).some(x => (x.tool === "Task" || x.own) && x.text && opening(x.text).startsWith(opening(m.text)));
   }
 
   // The shells it has running in the background, whether it works or is done: a click opens one's output.
@@ -712,7 +732,9 @@ export default class GlanceOverview extends View {
   // rest: more messages to send after it, each on its own.
   deliver(address, text, team, cx, rest = []) {
     const s = { address };
-    this.sent = { address, text, at: Date.now() };
+    this.sent = { address, text, at: Date.now(), after: this.stepsOf(address).at(-1)?.id };
+    // The line that says it works takes some of the activity's height: stay at the newest step.
+    if (this.stepsOf(address).length && this.activity.atEnd()) this.activity.settle(cx);
     // While it asks, the text is the "something else" answer: move to that choice first.
     const ask = team?.needs ? team.ask : null;
     const p = team?.needs ? this.promptFor(address) : null;
@@ -1399,7 +1421,7 @@ export default class GlanceOverview extends View {
     const m = team.model; if (!m) return null;
     const name = (m.model || "").replace(/^claude-/, "").replace(/-(\d+)-(\d+)(-.*)?$/, " $1.$2").replace(/^\w/, c => c.toUpperCase());
     const pct = m.ctx / m.window * 100, tone = pct >= 80 ? "#ff6b6b" : pct >= 60 ? C.accent : C.green;
-    const data = this.fill?.address === team.address ? this.fill.data : null;
+    const data = this.fill?.address === team.address ? this.fill.data : null, busy = this.compacting(team);
     return div().id("ctx-bar").flex().items_center().gap(10).px(12).py(5).bg(C.panel).border_b_1().border_color(C.line).text_size(11)
       .child(div().flex_none().px(6).bg(C.line).text_color(C.ink2).font_family(PIX).text_size(10).child(name || "Model"))
       .child(div().flex_1().min_w(0).child(contextMeter(m, data, tone, {
@@ -1407,10 +1429,11 @@ export default class GlanceOverview extends View {
         onOpen: (open, cx) => { this.fillOpen = open ? team.address : null; cx.notify(); },
         onMore: (id, cx) => { if (!this.fillMore.delete(id)) this.fillMore.add(id); cx.notify(); },
       }, C, PIX)))
-      .child(div().id("btn-compact").flex_none().h(22).px(8).flex().items_center().cursor_pointer()
-        .bg(C.btn).border_1().border_color(C.line2).text_color(C.ink2).font_family(PIX).font_weight(700).text_size(10)
-        .hover(s => s.opacity(0.88)).tooltip(team.status === "working" ? "Runs /compact once it's done" : "Run /compact now")
-        .on_click((_e, cx) => this.compact(team, cx)).child("Compact"));
+      .child(div().id("btn-compact").flex_none().h(22).px(8).flex().items_center()
+        .bg(C.btn).border_1().border_color(C.line2).text_color(busy ? C.accent : C.ink2).font_family(PIX).font_weight(700).text_size(10)
+        .when(!busy, el => el.cursor_pointer().hover(s => s.opacity(0.88)).tooltip(team.status === "working" ? "Runs /compact once it's done" : "Run /compact now")
+          .on_click((_e, cx) => this.compact(team, cx)))
+        .child(busy ? "Compacting…" : "Compact"));
   }
 
   compact(team, cx) {
@@ -1426,11 +1449,9 @@ export default class GlanceOverview extends View {
     const answered = this.answered?.address === team.address && Date.now() - this.answered.at < 8000 ? this.answered : null;
     const asking = !sub && team.needs && !answered;
     const where = `${team.app[0]}${sub ? " subagent" : ""} · ${base(team.room.cwd)} · ${team.building.title}`;
-    const status = asking ? "Needs you" : sub ? "Working" : { working: "Working", blocked: "Needs you", done: "Done", idle: "Idle" }[team.status] || "Idle";
+    const status = asking ? "Needs you" : sub ? "Working" : this.compacting(team) ? "Compacting" : { working: "Working", blocked: "Needs you", done: "Done", idle: "Idle" }[team.status] || "Idle";
     // "Sent" goes once the message is in its activity as a Task (or after 15 s).
-    const steps = this.activity?.key === `${team.address}|agent|` ? this.activity.steps ?? [] : [];
-    const landed = m => !m.failed && !m.plain && steps.some(x => (x.tool === "Task" || x.own) && x.text && opening(x.text).startsWith(opening(m.text)));
-    const sent = this.sent?.address === team.address && Date.now() - this.sent.at < 15000 && !landed(this.sent) ? this.sent : null;
+    const sent = this.sent?.address === team.address && Date.now() - this.sent.at < 15000 && !this.landed(this.sent) ? this.sent : null;
     const queued = sub ? null : this.queueOf(team.address);
     const hints = sub ? [] : this.hints(team), shell = !sub && this.shellMode(team);
     const options = team.ask?.kind === "permission" ? PERMISSION.map(([label, desc]) => ({ label, desc })) : team.ask?.options ?? [];

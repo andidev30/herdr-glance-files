@@ -275,6 +275,8 @@ Top to bottom:
 - In `hc get --json`, `records` (shells, subagents) have a `state` each, before the terminal's own `state` and `status.state`. The queue's waiter reads only what follows `"status":`.
 - These reads don't open the dialog window: right after Close the screen can still show the old dialog.
 
+**Compacting.** While it runs, only the terminal's screen says so (`Compacting conversation…`, read by `statusLine`); Herdr says `working`, and the transcript gets `/compact` and a `compact_boundary` line once it's over. With `"precomputed": true` there it took milliseconds, so a sent `/compact` counts as compacting until it's in the activity (`compacting` in `main.js`). Until the next reply, `ctx` is the boundary's `postTokens` (what's left of the conversation) plus the estimated categories besides Messages, and `about` is true. Against 11 past compactions it came out 2 to 23% under the size of the next request, which also carries your new message.
+
 **A click on a notification.** The card's own action (`agent.focus`) opens the agent's tab. While `shared("layout")` is the overview there is no tab to open: the card writes `shared("glance-overview:pick")` = `{id, address}` instead, and the overview selects that agent.
 
 **A message sent mid-turn.** Claude Code writes it as `queue-operation` (`enqueue`, then `remove` or `dequeue`) and, when it takes it up during the turn, as an `attachment` of type `queued_command`, not as a user message. `probe.py` shows it as a Task from the enqueue on. Skip `isMeta` ones (reminders that repeat old messages), other `commandMode`s (task notifications) and origins other than `human`.
