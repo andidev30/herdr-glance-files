@@ -202,9 +202,35 @@ def finish(step, r, content, is_error):
 
 def parse(lines, cwd, main):
     """Transcript lines -> timeline steps (oldest first)."""
-    steps, pending, own = [], {}, None
+    steps, pending, own, queue, taken = [], {}, None, [], {}
     for d in lines:
         t = d.get("type")
+        # A message sent while it works waits in a queue. Taken up during the turn, it's written as an
+        # attachment, not as a user message. Notes from Claude Code itself go the same way, in tags.
+        if t == "queue-operation":
+            text = d.get("content") or ""
+            if d.get("operation") == "enqueue":
+                queue.append((d.get("timestamp", ""), text))
+            elif d.get("operation") == "dequeue":
+                queue = queue[1:]
+            elif d.get("operation") == "remove" and text:
+                hit = next((q for q in queue if q[1] == text), None)
+                queue = [q for q in queue if q is not hit]
+                if hit:
+                    taken[text] = hit[0]   # its attachment's own time is a few ms off
+            else:
+                queue = []
+            continue
+        if t == "attachment":
+            a = d.get("attachment") or {}
+            kind = (a.get("origin") or {}).get("kind", "human")
+            if a.get("type") == "queued_command" and not a.get("isMeta") and a.get("commandMode", "prompt") == "prompt" and (kind == "human" or not main and kind != "peer"):
+                p = a.get("prompt")
+                s = (p if isinstance(p, str) else result_text(p) or "[image]").strip()
+                if s and not s.startswith("<"):
+                    stamp = taken.pop(p if isinstance(p, str) else "", None) or a.get("timestamp") or d.get("timestamp", "")
+                    steps.append({"id": f"q-{stamp}", "tool": "Task", "text": s[:1200], "at": ms(stamp) or 0, "from": "From you" if main else None})
+            continue
         if t not in ("user", "assistant") or d.get("isMeta") or d.get("isCompactSummary"):
             continue
         at = ms(d.get("timestamp", "")) or 0
@@ -288,6 +314,12 @@ def parse(lines, cwd, main):
     for s in steps[:-1]:
         if s.get("own") and s["running"]:
             s["running"], s["res"] = False, "stopped"
+    # Still waiting: it takes them up after the step it's on. One older than your last message was
+    # delivered or taken back.
+    last = max((s["at"] for s in steps if s["tool"] == "Task"), default=0)
+    for stamp, text in queue:
+        if main and text.strip() and not text.lstrip().startswith("<") and (ms(stamp) or 0) >= last:
+            steps.append({"id": f"q-{stamp}", "tool": "Task", "text": text.strip()[:1200], "at": ms(stamp) or 0, "from": "From you · waits for the step it's on"})
     for s in steps:
         s.pop("cwd", None)
         s.pop("name", None)

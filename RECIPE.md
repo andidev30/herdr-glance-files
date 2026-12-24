@@ -275,6 +275,8 @@ Top to bottom:
 - In `hc get --json`, `records` (shells, subagents) have a `state` each, before the terminal's own `state` and `status.state`. The queue's waiter reads only what follows `"status":`.
 - These reads don't open the dialog window: right after Close the screen can still show the old dialog.
 
+**A message sent mid-turn.** Claude Code writes it as `queue-operation` (`enqueue`, then `remove` or `dequeue`) and, when it takes it up during the turn, as an `attachment` of type `queued_command`, not as a user message. `probe.py` shows it as a Task from the enqueue on. Skip `isMeta` ones (reminders that repeat old messages), other `commandMode`s (task notifications) and origins other than `human`.
+
 **Shell commands.** `hc send <addr> "! <command>"` runs it in Claude Code's shell mode (several lines too). The box shows the mode whenever its text starts with `!`, for Claude Code only and not while it asks.
 - Never send a bare `!`: it leaves the terminal in shell mode, and the next message runs as a command.
 - Never join a `!` or `/` command with other queued messages: each is a send of its own, a second apart. Claude Code queues them in order.
