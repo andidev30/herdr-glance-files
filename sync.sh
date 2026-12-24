@@ -8,7 +8,7 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
 MODS="glance-files glance-viewer glance-menu glance-tabs glance-agents glance-overview glance-changes"
-LAYOUTS="agents-overview"
+LAYOUTS="agents-overview"   # kept in extras/: with a layouts/ folder herdr.dev takes the repo for a layout and leaves it out of its mods
 ICONS=better-icons
 ICONS_REPO=https://github.com/munza/herdr-mods.git
 # Herdr writes gpui-kit.d.ts and jsconfig.json into every mod folder itself.
@@ -23,7 +23,7 @@ install() {
   for l in $LAYOUTS; do [ -f "$APP/layouts/$l.json" ] && mkdir -p "$BACKUP/layouts" && cp "$APP/layouts/$l.json" "$BACKUP/layouts/"; done
   for m in $MODS; do copy "$HERE/mods/$m" "$APP/mods/$m"; done
   # The overview is a layout of its own; the tab bar's Overview button opens it.
-  for l in $LAYOUTS; do cp "$HERE/layouts/$l.json" "$APP/layouts/$l.json"; done
+  for l in $LAYOUTS; do cp "$HERE/extras/$l.json" "$APP/layouts/$l.json"; done
   # better-icons is munza's shared pack: an installed copy is the same pack, so it stays.
   if [ -d "$APP/mods/$ICONS" ]; then echo "$ICONS already installed: kept"; else copy "$HERE/mods/$ICONS" "$APP/mods/$ICONS"; fi
   # Merge keys: add this repo's section; never replace a key bound globally.
@@ -97,8 +97,8 @@ PY
 save() {
   mkdir -p "$HERE/mods"
   for m in $MODS $ICONS; do copy "$APP/mods/$m" "$HERE/mods/$m"; done
-  mkdir -p "$HERE/layouts"
-  for l in $LAYOUTS; do cp "$APP/layouts/$l.json" "$HERE/layouts/$l.json"; done
+  mkdir -p "$HERE/extras"
+  for l in $LAYOUTS; do cp "$APP/layouts/$l.json" "$HERE/extras/$l.json"; done
   python3 -I - "$APP/keys.json" "$HERE/keys.json" <<'PY'
 import json, sys
 keys = json.load(open(sys.argv[1]))

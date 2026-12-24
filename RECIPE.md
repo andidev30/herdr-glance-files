@@ -222,7 +222,7 @@ Top to bottom:
 
 ## Agents overview
 
-**What you see.** `layouts/agents-overview.json` is a 46px window-drag bar (`glance-overview`, props `{part: "top"}`) with the title, counts, Switch, Files, Changes and + New agent, over a row: the overview (`glance-overview`) and a hidden `panel` column (see Files and Changes below). All colours are fixed (night), not theme names. The font is Silkscreen from the mod's `fonts/`.
+**What you see.** `extras/agents-overview.json` (it goes in `~/.config/herdr-app/layouts/`) is a 46px window-drag bar (`glance-overview`, props `{part: "top"}`) with the title, counts, Switch, Files, Changes and + New agent, over a row: the overview (`glance-overview`) and a hidden `panel` column (see Files and Changes below). All colours are fixed (night), not theme names. The font is Silkscreen from the mod's `fonts/`.
 - Left, scrolling:
   - the Needs you strip, with one chip per blocked agent;
   - the scene: a sky of seven stepped bands, stars, a moon, and buildings in a wrapping row on a road.

@@ -102,7 +102,7 @@ To do it by hand:
 2. Merge `keys.json` into yours.
 3. In a clone of your layout, change `"mod": "files"` to `"glance-files"` and `"mod": "sheet-tabs"` to `"glance-tabs"`.
 4. In the stack that holds the Files block, add `{"id": "glance-agents", "type": "block", "content": {"mod": "glance-agents", "props": {"bare": true}}}`.
-5. Copy `layouts/agents-overview.json` to `~/.config/herdr-app/layouts/`.
+5. Copy `extras/agents-overview.json` (the Agents overview's layout) to `~/.config/herdr-app/layouts/`.
 6. For the pixel notifications, add `"toast": "glance-overview"` at the top of your layout.
 
 ## Updating the icons
