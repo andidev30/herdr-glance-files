@@ -250,6 +250,7 @@ Top to bottom:
 - Switch: `layout.switch` back to `shared("glance-overview:from")`, the last other layout shown.
 - The bubble over a person is one short word (Bash, Read, Edit…), never a path.
 - New agent: `space.new {folder, argv: knownAgents()[k].run, machine, task, focus: false}`.
+- Browse: `pickFolder` on this Mac. On another machine, `exec("sh", ["-c", DIRS, "dirs", path], { on })` lists the folders (NUL-separated, hidden ones last, at most 500) in a 200px list under the folder box, which gets the absolute path of the folder you're in.
 - New terminal: `hc run --bg --no-parent --no-notify --label glance.room=1 --cwd <folder> [--on <machine>]`. Terminals with that label show in their room. A click opens `openOverlay({kind: "window", at, width, height, layout: column[block mod part "termhead" 44px, block {terminal}]})` over the panel. The window's layout nodes must have no ids, or it doesn't show.
 
 **A shell's page.** A shell whose output has a localhost URL shows it with Copy URL (`pbcopy`).

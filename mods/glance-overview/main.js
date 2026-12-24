@@ -71,6 +71,15 @@ while [ $n -lt 43200 ]; do
   esac
   sleep 2; n=$((n+2))
 done`;
+// The folders in "$1" on any machine, for the New agent popup: where that is, then its folders (links
+// to folders too), hidden ones last. "~" is that machine's home; a folder that isn't there gives the
+// nearest one above it that is.
+const DIRS_MAX = 500;
+const DIRS = `case "$1" in ""|"~") p=$HOME ;; "~/"*) p=$HOME/\${1#??} ;; /*) p=$1 ;; *) p=$HOME/$1 ;; esac
+while [ ! -d "$p" ] && [ "$p" != / ]; do p=$(dirname -- "$p"); done
+cd -- "$p" || exit 1
+printf '%s\\0' "$(pwd)"
+n=0; for d in */ .[!.]*/ ..?*/; do [ -d "$d" ] || continue; printf '%s\\0' "\${d%/}"; n=$((n+1)); [ "$n" -lt ${DIRS_MAX} ] || break; done`;
 const TOOL = { AskUserQuestion: "Ask", ExitPlanMode: "Plan", EnterPlanMode: "Plan", Task: "Agent", TodoWrite: "Todo", NotebookEdit: "Edit" };
 const PERMISSION = [["Yes", "Run it once"], ["Yes, and don't ask again", "For this kind of command"], ["No", "Then tell it what to do instead"]];
 
@@ -168,6 +177,8 @@ export default class GlanceOverview extends View {
     this.attach = [];          // pasted images: { address, preview, remote }
     this.pasteN = 0;
     this.folder = InputState.new({ placeholder: "~/code/project" });
+    // With the folder list open, Enter goes to the folder you typed.
+    this.folder.on("submit", (_e, cx) => { if (this.form?.dirs) this.browse(cx, this.folder.value().trim()); });
     this.ports = {};   // machine -> { at, list, error }
     this.portIn = InputState.new({ placeholder: "Port, e.g. 5173" });
     this.portIn.on("submit", (_e, cx) => { const n = Number(this.portIn.value().trim()); if (this.sel?.kind === "ports" && n > 0 && n < 65536) { this.portIn.set_value(""); this.forward(this.sel.machine, n, null, cx); } });
@@ -943,6 +954,25 @@ export default class GlanceOverview extends View {
     });
   }
 
+  // Another machine's folders, listed in the popup: the system's picker only knows this Mac.
+  // The folder box follows the folder you're in.
+  browse(cx, path) {
+    const f = this.form; if (!f) return;
+    const dirs = f.dirs = { path: f.dirs?.path ?? null, list: f.dirs?.list ?? [], busy: true, error: null };
+    cx.notify();
+    cx.spawn(async cx => {
+      const r = await exec("sh", ["-c", DIRS, "dirs", path], { on: f.machine, timeout: 10000 }).catch(e => ({ code: 1, stderr: String(e?.message || e) }));
+      if (this.form !== f || f.dirs !== dirs) return;   // closed, or gone elsewhere meanwhile
+      dirs.busy = false;
+      if (r.code === 0) {
+        const [at, ...list] = r.stdout.split("\0").slice(0, -1);
+        dirs.path = at; dirs.list = list;
+        this.folder.set_value(at);
+      } else dirs.error = /denied|can't cd/i.test(r.stderr || "") ? `Can't open ${path}: no access.` : `Couldn't list folders: ${(r.stderr || "").trim().split("\n").at(-1) || "no answer"}`;
+      cx.notify();
+    });
+  }
+
   start(cx) {
     const f = this.form; if (!f) return;
     const k = f.kinds.find(x => x.key === f.kind), folder = this.folder.value().trim();
@@ -1524,6 +1554,26 @@ export default class GlanceOverview extends View {
           .child(div().text_size(11).text_color(C.muted).whitespace_normal().child("Forwards keep running until you stop them, also when the overview isn't shown."))));
   }
 
+  // The folders of the one you're in: a click goes in, ".." goes up.
+  dirList(d) {
+    const row = (id, name, path, dim) => div().id(id).flex_none().h(28).px(10).flex().items_center().gap(8).cursor_pointer()
+      .hover(s => s.bg(C.head)).on_click((_e, cx) => this.browse(cx, path))
+      .child(svg("mods/glance-files/folder.svg").size(14).flex_none().text_color(dim ? C.muted : C.accent))
+      .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(12).text_color(dim ? C.muted : C.ink).child(name));
+    const say = (text, color = C.muted) => div().flex_none().px(10).py(6).text_size(12).text_color(color).whitespace_normal().child(text);
+    const at = d.path === "/" ? "" : d.path;
+    // The id has the folder in it, so each one starts scrolled to the top.
+    const list = div().id(`dirs-${d.path}`).size_full().overflow_y_scrollbar().flex().flex_col().py(4)
+      .when(d.busy && d.path !== null, el => el.opacity(0.6))
+      .when(Boolean(d.error), el => el.child(say(d.error, "#ff9d9d")))
+      .when(d.path === null && d.busy, el => el.child(say("Looking for folders…")))
+      .when(Boolean(at), el => el.child(row("dir-up", "..", at.replace(/\/[^/]*$/, "") || "/", true)))
+      .children(d.list.map((name, i) => row(`dir-${i}`, name, `${at}/${name}`, name.startsWith("."))))
+      .when(d.path !== null && !d.list.length && !d.busy, el => el.child(say("No folders in here.")))
+      .when(d.list.length >= DIRS_MAX, el => el.child(say(`Only the first ${DIRS_MAX} are listed. Type the folder above for another one.`)));
+    return div().h(200).bg(C.field).border_2().border_color(C.line).child(list);
+  }
+
   // ---- the New agent popup ----
   formView(cx) {
     const f = this.form, list = this.lastModel?.buildings ?? [];
@@ -1543,7 +1593,11 @@ export default class GlanceOverview extends View {
               div().w(30).h(22).bg(WALLS[b.bi % WALLS.length]),
               div().font_family(PIX).font_weight(700).text_size(11).text_color(NEONS[b.bi % NEONS.length]).child(b.title),
               div().font_family(MONO).text_size(10).text_color(C.muted).child(b.addr)],
-              cx => { f.machine = b.name; this.loadKinds(cx); cx.notify(); })))))
+              cx => {
+                // An open folder list was the other machine's.
+                if (f.machine !== b.name && f.dirs) { f.dirs = null; this.folder.set_value(""); }
+                f.machine = b.name; this.loadKinds(cx); cx.notify();
+              })))))
           .child(div().flex().flex_col().gap(7).child(this.label("Who"))
             .when(f.kinds.length === 0, el => el.child(div().text_size(12).text_color(C.muted).child(f.error || "Looking for installed agents…")))
             .child(div().flex().flex_wrap().gap(8).children(f.kinds.map(k => div().id(`kind-${k.key}`).h(40).px(14).flex().items_center().gap(8)
@@ -1558,7 +1612,12 @@ export default class GlanceOverview extends View {
           .child(div().flex().flex_col().gap(7).child(this.label("Which room (folder)"))
             .child(div().flex().gap(8)
               .child(div().flex_1().min_w(0).h(40).px(10).flex().items_center().bg(C.field).border_2().border_color(C.line).font_family(MONO).text_size(13).child(Input.new(this.folder)))
-              .when(f.machine === null, el => el.child(this.button("browse", "Browse", false, cx => cx.spawn(async cx => { const p = await pickFolder({ prompt: "Folder for the new agent" }); if (p) { this.folder.set_value(p); cx.notify(); } }), { h: 40 })))))
+              .child(this.button("browse", f.dirs ? "Close" : "Browse", false, cx => {
+                if (f.dirs) { f.dirs = null; cx.notify(); }
+                else if (f.machine !== null) this.browse(cx, this.folder.value().trim());
+                else cx.spawn(async cx => { const p = await pickFolder({ prompt: "Folder for the new agent" }); if (p) { this.folder.set_value(p); cx.notify(); } });
+              }, { h: 40 })))
+            .when(Boolean(f.dirs), el => el.child(this.dirList(f.dirs))))
           .when(f.kind !== SHELL_KIND, el => el.child(div().flex().flex_col().gap(7).child(this.label("First task"))
             .child(div().h(40).px(10).flex().items_center().bg(C.field).border_2().border_color(C.line).text_size(13).child(Input.new(this.task)))))
           .when(Boolean(f.error) && f.kinds.length > 0, el => el.child(div().text_size(12).text_color("#ff9d9d").child(f.error)))

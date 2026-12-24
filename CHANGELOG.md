@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-24: Browse folders on other machines
+
+- New agent: **Browse** now shows for every building, not only This Mac. On another machine it lists that machine's folders in the popup: click one to go in, `..` to go up, and the folder box follows. This Mac keeps the macOS picker.
+- With the list open, Enter in the folder box goes to the folder you typed, or the nearest one above it that exists.
+
 ## 2026-12-24: Files and Changes in the Agents overview
 
 - The overview's top bar has **Files** and **Changes** buttons. Each opens a column on the right, in the night palette; drag its edge to resize it.
