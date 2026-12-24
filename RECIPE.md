@@ -267,6 +267,16 @@ Top to bottom:
 
 **Context bar and card.** `probe.py context <pid>` reads what fills the main agent's context from its transcript, again only when the context size changed. The total is the last reply's `usage`. The categories come from the attachments Claude Code records after the last `compact_boundary` (`prompt_snapshot`, `skill_listing`, `mcp_instructions_delta`, `agent_listing_delta`, `deferred_tools_delta`, `deferred_tools_record`, `instructions`): length divided by a fixed ratio per kind, checked against `/context`. Messages is the rest. `context.js` draws the bar and the card (a `Popover`).
 
+**While it works.** The same `hc read`, once a second for the selected agent, gives the line over Claude Code's input box (`statusLine` in `prompt.js`): a glyph, `Forming…`, and the time and tokens in brackets. It shows in a 28px row under the steps.
+- The lowest line with such a glyph counts. One without `…` is a finished turn (`✻ Churned for 5s`), so there is nothing to show.
+- Until the first read, for 4s after a send, and for subagents: Thinking…, or Working… when the last step is running.
+- These reads don't open the dialog window: right after Close the screen can still show the old dialog.
+
+**Shell commands.** `hc send <addr> "! <command>"` runs it in Claude Code's shell mode (several lines too). The box shows the mode whenever its text starts with `!`, for Claude Code only and not while it asks.
+- Never send a bare `!`: it leaves the terminal in shell mode, and the next message runs as a command.
+- Never join a `!` or `/` command with other queued messages: each is a send of its own, a second apart. Claude Code queues them in order.
+- In the transcript: `<bash-input>` when it starts, `<bash-stdout>…<bash-stderr>` (HTML-escaped) when it ends. `probe.py` makes them one Bash step with `own: true`.
+
 **Slash commands.** `probe.py commands <cwd>` lists `commands/*.md` and `skills/*/SKILL.md` (frontmatter name and description) of the project's and the user's `.claude`, synced skills (as `anthropic-skills:`), and enabled plugins (`plugin:name`, user scope or installed for that folder). The overview adds Claude Code's built-in commands and filters on the typed `/word`: names starting with it first, then names or descriptions holding it. In transcripts, a record with `rowSource: "local"` or `<local-command-stdout>` is Claude Code's own output, and `<command-name>` is the command you typed.
 
 **Dialogs (`/mcp`, `/plugin`, `/model`…).** Claude Code still reports `idle` (or `working`) while one is open, so only the screen tells: `hc read` shows a `▔` line with no input box (`─` line, then `❯`) under it (`dialogOpen` in `prompt.js`).

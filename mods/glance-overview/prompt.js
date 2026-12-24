@@ -94,6 +94,20 @@ export function dialogOpen(text) {
   return false;
 }
 
+// The line Claude Code shows over its input box while it works, "✻ Forming… (17s · ↓ 1.7k tokens)":
+// { glyph, text, detail }, or null. The lowest such line counts, and a finished turn's ("✻ Churned
+// for 5s · done") ends the search, so one quoted further up doesn't.
+export function statusLine(text) {
+  const lines = String(text || "").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /^\s{0,2}([·✢✳✶✻✽*]) (\S.*)$/.exec(lines[i]);
+    if (!m) continue;
+    const now = /^([^(]{1,80}…)\s*(?:\((.*?)\)?)?\s*$/.exec(m[2]);
+    return now ? { glyph: m[1], text: now[1], detail: now[2] ?? "" } : null;
+  }
+  return null;
+}
+
 // Claude Code's input box is showing with nothing typed in it (its grey "Try …" example is nothing).
 export function inputEmpty(text) {
   const lines = String(text || "").split("\n");

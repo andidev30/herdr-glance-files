@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-24: What the agent is doing right now
+
+- While a Claude Code agent works, a line under its activity shows what its terminal says: `✻ Forming… 17s · ↓ 1.7k tokens`. It shows right after you send a message, before the first step, when it used to look as if nothing happened. A subagent shows Thinking… or Working….
+
+## 2026-12-24: Shell commands in the message box
+
+- A message to Claude Code that starts with `!` is a shell command, as in its terminal: the box turns pink, its title says Shell command, and Send becomes **Run**. Delete the `!` and it's a message again.
+- The activity shows these commands as Bash steps (`! git status`) with their output, instead of raw `<bash-input>` text.
+- Fixed: a lone `!` was sent and left the agent's terminal in shell mode, so the next message ran as a command. It's no longer sent.
+- Fixed: queued messages were sent as one text, so words queued after a `!` command would have run in the shell too. `!` and `/` commands now go on their own, in order.
+
 ## 2026-12-24: Browse folders on other machines
 
 - New agent: **Browse** now shows for every building, not only This Mac. On another machine it lists that machine's folders in the popup: click one to go in, `..` to go up, and the folder box follows. This Mac keeps the macOS picker.

@@ -5,7 +5,7 @@
 #   context <pid>                what fills the main agent's context, as /context
 #   shell   <pid> <shellId>      a background shell's command and the end of its output
 #   many    <pid:shellId+shellId,...>  a short summary of several sessions at once (the overview)
-import glob, json, os, re, sys
+import glob, html, json, os, re, sys
 from datetime import datetime
 
 HOME = os.path.expanduser("~")
@@ -182,7 +182,7 @@ def finish(step, r, content, is_error):
             return
         so = (r.get("stdout") or text or "").rstrip("\n")
         se = (r.get("stderr") or "").rstrip("\n")
-        lines = (so + ("\n" + se if se else "")).split("\n") if (so or se) else []
+        lines = "\n".join(x for x in (so, se) if x).split("\n") if (so or se) else []
         step["res"] = "interrupted" if r.get("interrupted") else r.get("returnCodeInterpretation") or (f"{len(lines)} lines" if len(lines) > 1 else lines[0][:40] if lines else "done")
         cmd = ["$ " + l for l in (step.get("cmd") or "").split("\n")[:6]] if step.get("cmd") else []
         step["out"] = cmd + clip(lines[-30:] if len(lines) > 30 else lines, 30)
@@ -202,7 +202,7 @@ def finish(step, r, content, is_error):
 
 def parse(lines, cwd, main):
     """Transcript lines -> timeline steps (oldest first)."""
-    steps, pending = [], {}
+    steps, pending, own = [], {}, None
     for d in lines:
         t = d.get("type")
         if t not in ("user", "assistant") or d.get("isMeta") or d.get("isCompactSummary"):
@@ -219,6 +219,24 @@ def parse(lines, cwd, main):
                     g = re.search(r"<command-args>(.*?)</command-args>", s, re.S)
                     if m:
                         steps.append({"id": d.get("uuid"), "tool": "Task", "text": (m.group(1).strip() + " " + (g.group(1).strip() if g else "")).strip()[:1200], "at": at, "from": "From you" if main else None})
+                    continue
+                # A shell command you typed with !, and its output (escaped, unlike the command).
+                m = re.match(r"<bash-input>(.*)</bash-input>$", s, re.S)
+                if m:
+                    cmd = m.group(1).strip()
+                    own = {"id": d.get("uuid"), "name": "Bash", "tool": "Bash", "text": "! " + label("Bash", {"command": cmd}, lc), "at": at, "running": True, "own": True}
+                    if "\n" in cmd:
+                        own["cmd"] = cmd[:2000]
+                    steps.append(own)
+                    continue
+                if s.startswith(("<bash-stdout>", "<bash-stderr>")):
+                    if own:
+                        std = {k: html.unescape(v) for k, v in re.findall(r"<bash-(stdout|stderr)>(.*?)</bash-\1>", s, re.S)}
+                        if std.get("stdout") == "(Bash completed with no output)":
+                            std["stdout"] = ""
+                        own["running"] = False
+                        finish(own, std, "", False)
+                        own = None
                     continue
                 o = re.search(r"<local-command-std(?:out|err)>(.*?)</local-command-std(?:out|err)>", s, re.S)
                 if o or d.get("rowSource") == "local":
@@ -266,6 +284,10 @@ def parse(lines, cwd, main):
                 steps.append({"id": f'{d.get("uuid")}-{i}', "tool": "Think", "text": x["thinking"].strip()[:600], "at": at})
             elif k == "text" and (x.get("text") or "").strip():
                 steps.append({"id": f'{d.get("uuid")}-{i}', "tool": "Say", "text": x["text"].strip()[:1200], "at": at})
+    # Stopped before it wrote its output: it's over once something came after it.
+    for s in steps[:-1]:
+        if s.get("own") and s["running"]:
+            s["running"], s["res"] = False, "stopped"
     for s in steps:
         s.pop("cwd", None)
         s.pop("name", None)

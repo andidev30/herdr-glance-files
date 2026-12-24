@@ -9,7 +9,7 @@ import { InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-b
 import { theme, props, settings, checking, exec, readTextFile, appHome, terminals, machines, shared, setShared, run, openOverlay, closeOverlay, notify, knownAgents, pickFolder, layout, window as appWindow } from "herdr";
 // The Agents panel's activity card (timeline and Files changed), shared with glance-agents.
 import { Detail } from "./activity.js";
-import { readPrompt, moveTo, dialogOpen, inputEmpty } from "./prompt.js";
+import { readPrompt, moveTo, dialogOpen, inputEmpty, statusLine } from "./prompt.js";
 import { contextMeter } from "./context.js";
 import { LISTENING, readPorts, targetHost, sshArgs, urlPort } from "./ports.js";
 import { person, pixels, seatOf, shirtOf, TERMINAL, MOON, antenna, avatar } from "./pixels.js";
@@ -17,7 +17,7 @@ import { person, pixels, seatOf, shirtOf, TERMINAL, MOON, antenna, avatar } from
 const C = {
   page: "#0b0d12", ink: "#e6e8eb", ink2: "#c9ced5", muted: "#8b929b", line: "#2a2f3a", line2: "#3a4050", panel: "#13161c", head: "#1b1f27",
   field: "#0b0d11", btn: "#232833", accent: "#ffb454", accentInk: "#2a1a05", sign: "#0d0f14", room: "#2a2735", roomInk: "#f1ede4",
-  term: "#9ff0b4", need: "#6aa8ff", needBg: "#e9f1ff", needInk: "#13233a", needText: "#9cc6ff", green: "#5fd17a", frame: "#1f2430",
+  term: "#9ff0b4", need: "#6aa8ff", needBg: "#e9f1ff", needInk: "#13233a", needText: "#9cc6ff", green: "#5fd17a", bash: "#fd5db1", bashInk: "#2a0717", frame: "#1f2430",
 };
 const SKY = ["#0a0e1c", "#0d1224", "#10162b", "#131a32", "#161e38", "#1a223d", "#1e2642"];
 const WALLS = ["#6e3f36", "#2f4d55", "#4a3a5c", "#3f5a3a", "#5c4a36", "#3a4a66"];
@@ -60,12 +60,14 @@ const STEP_CUT = 160, SHELL_KIND = "__terminal", TERM_LABEL = "glance.room", QUE
 // Waits, apart from Herdr, until the agent is idle or done, then sends the queued text. It keeps
 // waiting when you leave the overview; it gives up when the terminal ends or after 12 hours.
 // An open dialog (/mcp…) also counts as idle: it waits for that to close (dialog, as dialogOpen).
-const WAITER = `hc=$1 a=$2 t=$3 n=0
+// Several texts go one after the other: Claude Code queues what comes while it works, in order.
+const WAITER = `hc=$1 a=$2 n=0; shift 2
+say() { for t in "$@"; do "$hc" send "$a" "$t" & c=$!; trap 'kill $c; exit 1' TERM; wait $c || exit 1; sleep 1; done; exit 0; }
 dialog() { "$hc" read "$a" 2>/dev/null | awk 'index($0,"${"▔".repeat(20)}"){d=1} r&&/^ *(❯|!)/{d=0} {r=index($0,"${"─".repeat(20)}")} END{exit !d}'; }
 while [ $n -lt 43200 ]; do
   s=$("$hc" get "$a" --json 2>/dev/null | grep -o '"state":"[a-z]*"' | tr '\\n' ' ')
   case "$s" in
-    '"state":"live" "state":"idle"'*|'"state":"live" "state":"done"'*) dialog || exec "$hc" send "$a" "$t" ;;
+    '"state":"live" "state":"idle"'*|'"state":"live" "state":"done"'*) dialog || say "$@" ;;
     '"state":"live"'*) ;;
     *) exit 1 ;;
   esac
@@ -80,6 +82,15 @@ while [ ! -d "$p" ] && [ "$p" != / ]; do p=$(dirname -- "$p"); done
 cd -- "$p" || exit 1
 printf '%s\\0' "$(pwd)"
 n=0; for d in */ .[!.]*/ ..?*/; do [ -d "$d" ] || continue; printf '%s\\0' "\${d%/}"; n=$((n+1)); [ "$n" -lt ${DIRS_MAX} ] || break; done`;
+// Queued messages as they're sent: together, but a ! or / command on its own. Joined, the words
+// after a "! ls" would run in the shell too.
+const batches = items => items.reduce((out, x) => {
+  const own = /^\s*(!|\/[\w:-]+(\s|$))/.test(x), last = out.at(-1);
+  if (own || !last || last.own) out.push({ own, text: x }); else last.text += `\n\n${x}`;
+  return out;
+}, []).map(b => b.text);
+// The start of a message, to find it among the steps. A shell command's step has its first line, as "! ls".
+const opening = s => { const t = (s || "").trim(); return (t.startsWith("!") ? t.replace(/^!\s*/, "! ").split("\n")[0] : t).slice(0, 40).trim(); };
 const TOOL = { AskUserQuestion: "Ask", ExitPlanMode: "Plan", EnterPlanMode: "Plan", Task: "Agent", TodoWrite: "Todo", NotebookEdit: "Edit" };
 const PERMISSION = [["Yes", "Run it once"], ["Yes, and don't ask again", "For this kind of command"], ["No", "Then tell it what to do instead"]];
 
@@ -214,14 +225,19 @@ export default class GlanceOverview extends View {
         this.select(t.agent || t.report?.app ? { kind: "agent", address: t.address } : { kind: "term", address: t.address }, cx);
       } else if (age > 20000) this.starting = null;
     });
-    // While the selected agent asks, its screen shows the prompt as it is now. It's also read while
+    // While the selected agent asks, its screen shows the prompt as it is now; while it works, what
+    // Claude Code says it's doing (Forming… 17s), also before the first step. It's also read while
     // a slash command's dialog may be opening (look), and while one is open, to see it close.
     cx.timer.every(1000, cx => {
       const s = this.sel, team = s?.kind === "agent" && this.visible() ? this.findTeam(s.address) : null;
       // A command Claude Code itself kept until the end of its turn opens its dialog now.
       if (team && this.wasWorking === s.address && team.status !== "working") this.look(LOOK_MS);
-      this.wasWorking = team?.status === "working" ? s.address : null;
-      if (team && (team.needs || isClaude(team.t) && (this.dialog || Date.now() < this.lookUntil))) this.readScreen(s.address, cx);
+      const works = team?.status === "working";
+      // The line for it takes some of the activity's height: stay at the newest step.
+      if (works && this.wasWorking !== s.address && this.activity?.atEnd()) this.activity.settle(cx);
+      this.wasWorking = works ? s.address : null;
+      if (!works) this.live = null;
+      if (team && (team.needs || isClaude(team.t) && (works || this.looking()))) this.readScreen(s.address, cx);
       if (!team?.needs) this.prompt = null;
     });
     cx.timer.every(300, cx => {
@@ -329,6 +345,21 @@ export default class GlanceOverview extends View {
       accent: C.accent, working: C.accent, blocked: C.need, idle: C.muted };
   }
 
+  // What it's doing right now, as the line over Claude Code's input box. Until that's read, and for
+  // a subagent (it has none), only that it thinks, or works when a step is running.
+  busyLine(team, sub) {
+    const s = this.sent;
+    // Just sent: it takes a moment until Herdr hears that it works.
+    const just = !sub && s?.address === team.address && !s.failed && !s.plain && !/^[!/]/.test(s.text) && Date.now() - s.at < 4000;
+    if (!isClaude(team.t) || team.needs || !(sub || just || team.status === "working")) return null;
+    const live = !sub && this.live?.address === team.address && this.live.text ? this.live : null;
+    const running = this.activity?.key === this.key() && this.activity.steps?.at(-1)?.running;
+    return div().id("busy").flex_none().h(28).px(10).flex().items_center().gap(8).border_t_1().border_color(C.line).font_family(MONO).text_size(11.5)
+      .child(div().flex_none().w(12).text_color(C.accent).child(live?.glyph ?? "✻"))
+      .child(div().flex_none().max_w(260).truncate().text_color("#ffc46e").child(live?.text ?? (running ? "Working…" : "Thinking…")))
+      .child(div().flex_1().min_w(0).truncate().text_color(C.muted).child(live?.detail ?? ""));
+  }
+
   activityCard(team, sub) {
     const a = this.activity?.key === this.key() ? this.activity : null;
     const card = div().id("activity").flex_1().min_h(0).flex().flex_col().bg(C.field).border_2().border_color(C.line).overflow_hidden();
@@ -336,7 +367,7 @@ export default class GlanceOverview extends View {
       const t = this.nightTheme();
       // Just the steps: no tabs. Copy selection shows while text is selected.
       return card.when(Boolean(a.picked), el => el.child(div().flex().justify_end().px(10).py(4).border_b_1().border_color(C.line).child(a.copyButton(t))))
-        .child(a.timeline(t));
+        .child(a.timeline(t)).children([this.busyLine(team, sub)].filter(Boolean));
     }
     const now = sub?.step || team.step;
     return card.p(12).gap(8)
@@ -489,6 +520,7 @@ export default class GlanceOverview extends View {
 
   // ---- a slash command's dialog (/mcp, /plugin, /model…), live over the panel ----
   look(ms) { this.lookUntil = Date.now() + ms; }
+  looking() { return Boolean(this.dialog) || Date.now() < this.lookUntil; }
 
   showDialog(address) {
     if (this.dialog === address) return;
@@ -542,13 +574,16 @@ export default class GlanceOverview extends View {
   readScreen(address, cx) {
     if (this.screenBusy || checking()) return;
     this.screenBusy = true;
+    // Read only for what it's doing, an open dialog isn't looked for: you may have just closed one.
+    const looking = this.looking();
     cx.spawn(async cx => {
       const r = await this.hcRun(["read", address]).catch(() => null);
       this.screenBusy = false;
       const team = this.findTeam(address);
       const p = r?.code === 0 && team?.needs ? readPrompt(r.stdout) : null;
       if (this.sel?.address !== address || this.sel.kind !== "agent") return;
-      if (r?.code === 0 && team && isClaude(team.t)) {
+      this.live = r?.code === 0 && team?.status === "working" && isClaude(team.t) ? { address, ...statusLine(r.stdout) } : null;
+      if (r?.code === 0 && team && isClaude(team.t) && (looking || team.needs)) {
         const open = dialogOpen(r.stdout);
         if (open && !team.needs) this.showDialog(address);
         else if (!open) this.hideDialog(r.stdout);
@@ -633,6 +668,8 @@ export default class GlanceOverview extends View {
     const pics = this.attach.filter(a => a.address === s?.address && a.remote);
     const text = [this.msg.value().trim(), ...pics.map(a => a.remote)].filter(Boolean).join(" ");
     if (!s || s.kind !== "agent" || !text || checking()) return;
+    // A ! with no command would leave its terminal in shell mode, and the next message would run there.
+    if (this.shellMode(this.findTeam(s.address)) && !this.msg.value().trim().slice(1).trim()) return;
     if (this.attach.some(a => a.address === s.address && !a.remote && !a.error)) return;  // still copying
     this.attach = this.attach.filter(a => a.address !== s.address);
     this.msg.set_value("");
@@ -643,7 +680,11 @@ export default class GlanceOverview extends View {
     this.deliver(s.address, text, team, cx);
   }
 
-  deliver(address, text, team, cx) {
+  // As in Claude Code, a message that starts with ! is a shell command. An answer isn't.
+  shellMode(team) { return Boolean(team) && isClaude(team.t) && !team.needs && /^\s*!/.test(this.msg.value()); }
+
+  // rest: more messages to send after it, each on its own.
+  deliver(address, text, team, cx, rest = []) {
     const s = { address };
     this.sent = { address, text, at: Date.now() };
     // While it asks, the text is the "something else" answer: move to that choice first.
@@ -667,7 +708,8 @@ export default class GlanceOverview extends View {
       if (claude) {
         const r = await this.hcRun(["read", address]).catch(() => null);
         if (r?.code === 0 && dialogOpen(r.stdout)) {
-          if (this.sel?.address === address && !this.msg.value()) this.msg.set_value(text);
+          if (rest.length) this.enqueue(address, [text, ...rest], cx);   // back in the queue, which waits for that
+          else if (this.sel?.address === address && !this.msg.value()) this.msg.set_value(text);
           this.sent = { address, text: "Not sent: a dialog is open in its terminal. Close it, then send again.", at: Date.now(), failed: true };
           if (this.sel?.address === address && this.sel.kind === "agent") this.showDialog(address);
           cx.notify();
@@ -677,7 +719,8 @@ export default class GlanceOverview extends View {
       if (before.length) { await this.hcRun(["keys", s.address, ...before]).catch(() => null); if (wait) await pause(0.4); }
       const r = await this.hcRun(["send", s.address, text]).catch(e => ({ code: 1, stderr: String(e) }));
       if (r.code !== 0) this.sent = { address: s.address, text: `Not sent: ${(r.stderr || "").trim().split("\n").at(-1)}`, at: Date.now(), failed: true };
-      else if (claude && text.startsWith("/") && this.sel?.address === address) {
+      else for (const more of rest) { await pause(1); await this.hcRun(["send", address, more]).catch(() => null); }
+      if (r.code === 0 && claude && text.startsWith("/") && this.sel?.address === address) {
         // Its dialog, if it has one, opens within a moment; the 1 s timer keeps looking after this.
         this.look(3 * LOOK_MS);
         await pause(0.4);
@@ -717,12 +760,13 @@ export default class GlanceOverview extends View {
   }
 
   async wait(address, items) {
-    const r = await exec("sh", ["-c", 'W=$1; shift; nohup sh -c "$W" sh "$@" </dev/null >/dev/null 2>&1 & echo $!', "sh", WAITER, this.hc, address, items.join("\n\n")], { timeout: 5000 });
+    const r = await exec("sh", ["-c", 'W=$1; shift; nohup sh -c "$W" sh "$@" </dev/null >/dev/null 2>&1 & echo $!', "sh", WAITER, this.hc, address, ...batches(items)], { timeout: 5000 });
     return Number(r.stdout.trim()) || null;
   }
 
+  // text: one message, or several.
   enqueue(address, text, cx) {
-    const cur = this.queueOf(address), items = [...(cur?.items ?? []), text];
+    const cur = this.queueOf(address), items = [...(cur?.items ?? []), ...[text].flat()];
     this.setQueue(address, { items, pid: null, at: Date.now() });
     cx.spawn(async cx => {
       if (cur?.pid) await exec("kill", [String(cur.pid)]).catch(() => null);
@@ -741,7 +785,11 @@ export default class GlanceOverview extends View {
     this.setQueue(address, items.length ? { items, pid: null, at: Date.now() } : null);
     cx.spawn(async cx => {
       if (cur.pid) await exec("kill", [String(cur.pid)]).catch(() => null);
-      if (now) this.deliver(address, cur.items.join("\n\n"), this.findTeam(address), cx);
+      if (now) {
+        // While it asks they are its answer: one text.
+        const team = this.findTeam(address), [first, ...rest] = team?.needs ? [cur.items.join("\n\n")] : batches(cur.items);
+        this.deliver(address, first, team, cx, rest);
+      }
       else if (items.length) { const pid = await this.wait(address, items).catch(() => null); if (same(this.queueOf(address)?.items, items)) this.setQueue(address, { items, pid, at: Date.now() }); }
       cx.notify();
     });
@@ -1138,8 +1186,8 @@ export default class GlanceOverview extends View {
 
   button(id, label, primary, onClick, opts = {}) {
     return div().id(`btn-${id}`).flex_none().h(opts.h ?? 34).px(opts.px ?? 14).flex().items_center().justify_center().cursor_pointer()
-      .bg(primary ? C.accent : C.btn).text_color(primary ? C.accentInk : C.ink).font_family(PIX).font_weight(700).text_size(opts.size ?? 11)
-      .border_2().border_color(primary ? "#c97f22" : C.line2)
+      .bg(opts.bg ?? (primary ? C.accent : C.btn)).text_color(opts.ink ?? (primary ? C.accentInk : C.ink)).font_family(PIX).font_weight(700).text_size(opts.size ?? 11)
+      .border_2().border_color(opts.edge ?? (primary ? "#c97f22" : C.line2))
       .hover(s => s.opacity(0.88))
       .on_click((_e, cx) => onClick(cx))
       .child(label);
@@ -1340,10 +1388,10 @@ export default class GlanceOverview extends View {
     const status = asking ? "Needs you" : sub ? "Working" : { working: "Working", blocked: "Needs you", done: "Done", idle: "Idle" }[team.status] || "Idle";
     // "Sent" goes once the message is in its activity as a Task (or after 15 s).
     const steps = this.activity?.key === `${team.address}|agent|` ? this.activity.steps ?? [] : [];
-    const landed = m => !m.failed && !m.plain && steps.some(x => x.tool === "Task" && x.text && x.text.trim().startsWith(m.text.slice(0, 40).trim()));
+    const landed = m => !m.failed && !m.plain && steps.some(x => (x.tool === "Task" || x.own) && x.text && opening(x.text).startsWith(opening(m.text)));
     const sent = this.sent?.address === team.address && Date.now() - this.sent.at < 15000 && !landed(this.sent) ? this.sent : null;
     const queued = sub ? null : this.queueOf(team.address);
-    const hints = sub ? [] : this.hints(team);
+    const hints = sub ? [] : this.hints(team), shell = !sub && this.shellMode(team);
     const options = team.ask?.kind === "permission" ? PERMISSION.map(([label, desc]) => ({ label, desc })) : team.ask?.options ?? [];
     return div().size_full().flex().flex_col()
       .child(this.head(id, pixels(`av-${id}`, avatar(seatOf(id)), 1.75, 24, 16), sub ? sub.title : `Main · ${base(team.room.cwd)}`, where, status,
@@ -1353,7 +1401,8 @@ export default class GlanceOverview extends View {
         .when(asking, el => el.child(this.promptFor(team.address) ? this.promptCard(team, this.promptFor(team.address), cx) : this.question(team, options, cx)))
         .when(Boolean(answered), el => el.child(div().font_family(PIX).text_size(11).text_color(C.green).child(`Sent: ${answered.label}`)))
         .child(this.activityCard(team, sub))
-        .when(!sub, el => el.child(div().flex().flex_col().gap(6).child(this.label(`Message Main · ${base(team.room.cwd)}`))
+        .when(!sub, el => el.child(div().flex().flex_col().gap(6)
+          .child(shell ? div().font_family(PIX).text_size(11).text_color(C.bash).child(`Shell command · ${base(team.room.cwd)}`) : this.label(`Message Main · ${base(team.room.cwd)}`))
           .when(this.attach.some(a => a.address === team.address), el => el.child(div().flex().flex_wrap().gap(8)
             .children(this.attach.filter(a => a.address === team.address).map((a, i) => div().id(`pic-${i}`).relative().w(72).h(54).bg(C.field).border_2().border_color(a.error ? "#6b2b2b" : a.remote ? C.line2 : C.accent)
               .tooltip(a.error || (a.remote ? a.remote : "Copying…"))
@@ -1372,7 +1421,7 @@ export default class GlanceOverview extends View {
               .child(div().id(`qm-x-${i}`).flex_none().w(16).h(16).flex().items_center().justify_center().bg("#00000060").text_color(C.ink2).text_size(10).cursor_pointer()
                 .hover(s => s.bg("#6b2b2b")).tooltip("Remove from the queue").on_click((_e, cx) => this.unqueue(team.address, i, false, cx)).child("x"))))))
           .when(hints.length > 0, el => el.child(this.hintList(team, hints, cx)))
-          .child(div().id("msg-box").bg(C.field).border_2().border_color(C.line).font_family(MONO).text_size(13)
+          .child(div().id("msg-box").bg(C.field).border_2().border_color(shell ? C.bash : C.line).font_family(MONO).text_size(13)
             // Enter sends (queued while it works), Ctrl-Enter sends now, Shift-Enter is a new line.
             // While "/" hints show: up/down choose, Tab or Enter picks, Esc closes.
             .on_key_down((e, cx) => {
@@ -1386,7 +1435,7 @@ export default class GlanceOverview extends View {
             })
             .child(Textarea.new(this.msg)))
           .child(div().text_size(11).text_color(sent?.failed ? "#ff9d9d" : sent ? C.green : C.muted)
-            .child(sent ? (sent.failed || sent.plain ? sent.text : `Sent: ${sent.text}`) : asking ? "Or type your own answer: it's sent as the other choice." : this.attach.some(a => a.address === team.address) ? "Pasted images go with the message, as files beside the agent." : team.status === "working" ? "Enter queues it until it's done · Ctrl+Enter sends now · Shift+Enter new line" : "Enter sends · Shift+Enter new line"))))
+            .child(sent ? (sent.failed || sent.plain ? sent.text : `Sent: ${sent.text}`) : asking ? "Or type your own answer: it's sent as the other choice." : this.attach.some(a => a.address === team.address) ? "Pasted images go with the message, as files beside the agent." : shell ? (team.status === "working" ? "Enter queues it until it's done · Ctrl+Enter sends now" : "Enter runs it in the agent's folder · The agent sees the output") : team.status === "working" ? "Enter queues it until it's done · Ctrl+Enter sends now · Shift+Enter new line" : "Enter sends · Shift+Enter new line"))))
         .when(Boolean(sub), el => el.child(div().p(12).bg(C.head).border_2().border_color(C.line).text_size(12).text_color(C.ink2)
           .child("A subagent only takes orders from its main agent. ")
           .child(div().text_color(C.accent).cursor_pointer().child(`Write to Main · ${base(team.room.cwd)}`).on_click((_e, cx) => this.select({ kind: "agent", address: team.address }, cx))))))
@@ -1408,7 +1457,7 @@ export default class GlanceOverview extends View {
           .hover(s => s.bg("#4a2222")).tooltip("Stop what it's doing (Esc)")
           .on_click((_e, cx) => this.stop(team.address, cx))
           .child(div().w(9).h(9).bg("#ff6b6b")).child("Stop")))
-        .when(!sub && !(team.status === "working" && !team.needs), el => el.child(this.button("send", "Send", true, cx => this.send(cx), { h: 28, px: 14, size: 10 }))));
+        .when(!sub && !(team.status === "working" && !team.needs), el => el.child(this.button("send", shell ? "Run" : "Send", true, cx => this.send(cx), { h: 28, px: 14, size: 10, ...(shell ? { bg: C.bash, ink: C.bashInk, edge: "#a83272" } : {}) }))));
   }
 
   question(team, options, cx) {
