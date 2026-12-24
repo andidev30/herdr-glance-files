@@ -60,16 +60,17 @@ const STEP_CUT = 160, SHELL_KIND = "__terminal", TERM_LABEL = "glance.room", QUE
 // Waits, apart from Herdr, until the agent is idle or done, then sends the queued text. It keeps
 // waiting when you leave the overview; it gives up when the terminal ends or after 12 hours.
 // An open dialog (/mcp…) also counts as idle: it waits for that to close (dialog, as dialogOpen).
+// Its records (background shells, subagents) have states of their own: only the terminal's status counts.
+// "1 shell still running" is a finished turn too (see leftover).
 // Several texts go one after the other: Claude Code queues what comes while it works, in order.
 const WAITER = `hc=$1 a=$2 n=0; shift 2
 say() { for t in "$@"; do "$hc" send "$a" "$t" & c=$!; trap 'kill $c; exit 1' TERM; wait $c || exit 1; sleep 1; done; exit 0; }
 dialog() { "$hc" read "$a" 2>/dev/null | awk 'index($0,"${"▔".repeat(20)}"){d=1} r&&/^ *(❯|!)/{d=0} {r=index($0,"${"─".repeat(20)}")} END{exit !d}'; }
 while [ $n -lt 43200 ]; do
-  s=$("$hc" get "$a" --json 2>/dev/null | grep -o '"state":"[a-z]*"' | tr '\\n' ' ')
+  j=$("$hc" get "$a" --json 2>/dev/null); s=\${j##*'"status":'}; s=\${s%%',"status_ms"'*}
+  case "$j" in *'"state":"live","status":'*) ;; *) exit 1 ;; esac
   case "$s" in
-    '"state":"live" "state":"idle"'*|'"state":"live" "state":"done"'*) dialog || say "$@" ;;
-    '"state":"live"'*) ;;
-    *) exit 1 ;;
+    *'"state":"idle"'*|*'"state":"done"'*|*'"msg":"'[0-9]*' still running","state":"working"'*) dialog || say "$@" ;;
   esac
   sleep 2; n=$((n+2))
 done`;
@@ -115,6 +116,9 @@ const pendingCmd = t => {
 // Mods have no setTimeout: a short wait between key presses is a sleep process.
 const pause = sec => exec("sleep", [String(sec)]).catch(() => null);
 const isClaude = t => appOf(t) === "claude-code" || t.program?.key === "claude";
+// Claude Code's turn is over but something it started goes on: Herdr keeps calling that working, with
+// "1 shell still running" as what it does. It's free for a message. Returns those words, or null.
+const leftover = t => t.status === "working" && isClaude(t) && /^\d+ .*still running$/.test(t.report?.msg ?? "") ? t.report.msg : null;
 const appInfo = t => APPS[appOf(t)] || [t.program?.name || t.agent || "Agent", C.ink2, "#4a505c"];
 const tilde = p => (p || "").replace(/^\/(Users|home)\/[^/]+/, "~") || "~";
 const base = p => tilde(p).split("/").filter(Boolean).pop() || "~";
@@ -301,7 +305,7 @@ export default class GlanceOverview extends View {
       try {
         if (s.kind === "shell") {
           const d = await this.probe(machineOf(s.address), ["shell", pid, s.id]);
-          if (this.key() === key) this.detail = { key, steps: [], log: (d.log ?? []).map(l => l.replace(/\x1b?\[[0-9;?]*[A-Za-z]/g, "")).filter(l => l.trim()).slice(-14), size: "" };
+          if (this.key() === key) this.detail = { key, steps: [], log: (d.log ?? []).map(l => l.replace(/\x1b?\[[0-9;?]*[A-Za-z]/g, "")).filter(l => l.trim()).slice(-14), size: "", file: d.file ?? null, command: d.command };
         } else {
           const d = await this.probe(machineOf(s.address), ["steps", pid, s.kind === "sub" ? s.id : "main", this.detail.key === key ? this.detail.size : ""]);
           if (!d.same && this.key() === key) {
@@ -351,13 +355,31 @@ export default class GlanceOverview extends View {
     const s = this.sent;
     // Just sent: it takes a moment until Herdr hears that it works.
     const just = !sub && s?.address === team.address && !s.failed && !s.plain && !/^[!/]/.test(s.text) && Date.now() - s.at < 4000;
+    const line = () => div().id("busy").flex_none().h(28).px(10).flex().items_center().gap(8).border_t_1().border_color(C.line).font_family(MONO).text_size(11.5);
+    // Shells have rows of their own (shellRows); this is for a subagent that goes on.
+    if (!sub && !just && team.leftover) return team.shells.length ? null : line().text_color(C.muted).child(`Done · ${team.leftover}`);
     if (!isClaude(team.t) || team.needs || !(sub || just || team.status === "working")) return null;
-    const live = !sub && this.live?.address === team.address && this.live.text ? this.live : null;
+    const read = !sub && this.live?.address === team.address ? this.live : null, live = read?.text ? read : null;
+    // Its screen says the turn is over: Herdr hears it a moment later.
+    if (read?.done && !just) return null;
     const running = this.activity?.key === this.key() && this.activity.steps?.at(-1)?.running;
-    return div().id("busy").flex_none().h(28).px(10).flex().items_center().gap(8).border_t_1().border_color(C.line).font_family(MONO).text_size(11.5)
+    return line()
       .child(div().flex_none().w(12).text_color(C.accent).child(live?.glyph ?? "✻"))
-      .child(div().flex_none().max_w(260).truncate().text_color("#ffc46e").child(live?.text ?? (running ? "Working…" : "Thinking…")))
+      .child(div().flex_none().max_w(260).truncate().text_color("#ffc46e").child(live?.text ?? (running || read ? "Working…" : "Thinking…")))
       .child(div().flex_1().min_w(0).truncate().text_color(C.muted).child(live?.detail ?? ""));
+  }
+
+  // The shells it has running in the background, whether it works or is done: a click opens one's output.
+  shellRows(team) {
+    const shown = team.shells.slice(0, 3), more = team.shells.length - shown.length;
+    return [...shown.map(s => div().id(`run-${s.id}`).flex_none().h(28).px(8).flex().items_center().gap(8).border_t_1().border_color(C.line).font_family(MONO).text_size(11.5)
+      .cursor_pointer().hover(st => st.bg(C.head)).tooltip("Show its output")
+      .on_click((_e, cx) => this.select({ kind: "shell", address: team.address, id: s.id }, cx))
+      .child(pixels(`run-term-${s.id}`, TERMINAL, 1.25, 12, 12))
+      .child(div().flex_1().min_w(0).truncate().text_color(C.term).child(s.title || s.cmd))
+      .child(div().flex_none().text_size(10).text_color(C.accent).child("shell running…"))
+      .child(svg("mods/glance-overview/chevron-right.svg").size(11).flex_none().text_color(C.muted))),
+    ...(more > 0 ? [div().flex_none().h(22).px(10).flex().items_center().font_family(MONO).text_size(10).text_color(C.muted).child(`${more} more in its room`)] : [])];
   }
 
   activityCard(team, sub) {
@@ -367,7 +389,7 @@ export default class GlanceOverview extends View {
       const t = this.nightTheme();
       // Just the steps: no tabs. Copy selection shows while text is selected.
       return card.when(Boolean(a.picked), el => el.child(div().flex().justify_end().px(10).py(4).border_b_1().border_color(C.line).child(a.copyButton(t))))
-        .child(a.timeline(t)).children([this.busyLine(team, sub)].filter(Boolean));
+        .child(a.timeline(t)).children([...(sub ? [] : this.shellRows(team)), this.busyLine(team, sub)].filter(Boolean));
     }
     const now = sub?.step || team.step;
     return card.p(12).gap(8)
@@ -398,13 +420,13 @@ export default class GlanceOverview extends View {
         const shells = Object.entries(recs).filter(([id, r]) => id.startsWith("b") && r.state === "working")
           .map(([id, r]) => { const s = (info?.shells ?? []).find(x => x.id === id); return { id, cmd: s?.command || r.title || "shell", title: s?.title || r.title, url: s?.url || null }; });
         const needs = t.status === "blocked";
-        const team = { t, address: t.address, app: appInfo(t), status: t.status || "idle", needs, pending: Boolean(t.pending), ask: needs ? info?.ask ?? null : null,
+        const team = { t, address: t.address, app: appInfo(t), status: leftover(t) ? "done" : t.status || "idle", leftover: leftover(t), needs, pending: Boolean(t.pending), ask: needs ? info?.ask ?? null : null,
           model: info?.model ?? null, step: info?.step || t.report?.msg || (t.pending ? "Not reporting yet: open its terminal (sign in?)" : null), subs, shells, done: subsAll.filter(s => s.finished).length, name: info?.name };
         const cwd = info?.cwd || t.cwd || "~";
         if (!rooms.has(cwd)) rooms.set(cwd, { cwd, teams: [], terms: [] });
         rooms.get(cwd).teams.push(team);
         if (needs) inbox.push({ team, where: `${base(cwd)} · ${this.machineName(name)}`, text: team.ask?.text || t.report?.msg || "Needs you" });
-        if (t.status === "working") working++;
+        if (t.status === "working" && !leftover(t)) working++;
         working += subs.length; shellCount += shells.length;
       }
       // Plain terminals started from a room's + New: a terminal icon on that room's counter.
@@ -1099,7 +1121,7 @@ export default class GlanceOverview extends View {
 
   top(cx) {
     const ts = checking() ? FIX_T : terminals().filter(t => t.state === "live" && (t.agent || t.report?.app));
-    const working = ts.filter(t => t.status === "working").length, needs = ts.filter(t => t.status === "blocked").length;
+    const working = ts.filter(t => t.status === "working" && !leftover(t)).length, needs = ts.filter(t => t.status === "blocked").length;
     const chip = (id, text, border, color) => div().id(id).px(9).py(3).bg("#161a22").border_2().border_color(border).text_color(color).font_family(PIX).text_size(11).child(text);
     // The column on the right, as the tab bar's Files and Changes in the other layouts.
     const root = layout(), side = findNode(root, "panel"), shown = side && !side.hidden ? findNode(root, "panel-body")?.active : null;
@@ -1531,15 +1553,19 @@ export default class GlanceOverview extends View {
 
   shellPanel(team, shell, cx) {
     if (!shell) return this.empty(this.lastModel);
-    const log = this.detail.key === this.key() ? this.detail.log : [];
+    const d = this.detail.key === this.key() ? this.detail : null, log = d?.log ?? [];
     const remote = machineOf(team.address) !== null;
     return div().size_full().flex().flex_col()
-      .child(this.head(`sh-${shell.id}`, pixels(`sh-av-${shell.id}`, TERMINAL, 2.5, 12, 12), shell.cmd, `Shell · ${base(team.room.cwd)} · ${team.building.title}`, "Running", C.green, "#0c1a10"))
+      .child(this.head(`sh-${shell.id}`, pixels(`sh-av-${shell.id}`, TERMINAL, 2.5, 12, 12), shell.title || shell.cmd, `Shell · ${base(team.room.cwd)} · ${team.building.title}`, "Running", C.green, "#0c1a10"))
       .child(div().id("shell-body").flex_1().overflow_y_scroll().p(16).flex().flex_col().gap(16)
         .when(Boolean(shell.url), el => el.child(this.pageLink(shell, remote)))
+        .when(Boolean(shell.title), el => el.child(div().flex().flex_col().gap(7).child(this.label("Command"))
+          .child(div().font_family(MONO).text_size(11).text_color(C.term).whitespace_normal().child((d?.command || shell.cmd).slice(0, 600)))))
         .child(div().flex().flex_col().gap(7).child(this.label("Output"))
+          // Its command sends the output to a file: that's what shows.
+          .when(Boolean(d?.file), el => el.child(div().font_family(MONO).text_size(11).text_color(C.muted).whitespace_normal().child(`From ${tilde(d.file)}`)))
           .child(div().p(10).bg(C.field).border_2().border_color(C.line).flex().flex_col().gap(2).font_family(MONO).text_size(11)
-            .when(log.length === 0, el => el.child(div().text_color(C.muted).child("Reading…")))
+            .when(log.length === 0, el => el.child(div().text_color(C.muted).child(d ? "No output yet." : "Reading…")))
             .children(log.map((l, i) => div().id(`log-${i}`).min_w(0).whitespace_normal().text_color(/https?:\/\//.test(l) ? C.needText : C.ink2).child(l.slice(0, 300)))))));
   }
 

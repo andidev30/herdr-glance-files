@@ -570,6 +570,42 @@ def find_shell(s, sid):
     return info
 
 
+def tail_text(path, n=24 * 1024):
+    """The last lines of a file, or None when it can't be read or isn't text."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            end = f.tell()
+            f.seek(max(0, end - n))
+            raw = f.read()
+    except OSError:
+        return None
+    if b"\0" in raw:
+        return None
+    lines = raw.decode("utf-8", "replace").split("\n")
+    return lines[1:] if end > n else lines
+
+
+def redirected(command, cwd, start):
+    """The file a shell's command sends its output to ("… > run.log 2>&1"), or None. Only one written
+    since the shell started, the latest when there are several."""
+    def path(m):
+        return next((g for g in m.groups() if g), "")
+    word = r"""(?:"([^"]+)"|'([^']+)'|([^\s;&|<>()'"]+))"""
+    cd = re.match(r"\s*cd\s+" + word + r"\s*(?:&&|;|\n)", command)
+    base = os.path.join(cwd or "/", os.path.expanduser(path(cd))) if cd else cwd or "/"
+    found = []
+    for m in re.finditer(r"(?<![<>=-])>{1,2}\|?\s*" + word, command):
+        p = re.sub(r"^\$(HOME|\{HOME\})(?=/)", "~", path(m))
+        p = os.path.join(base, os.path.expanduser(p))
+        try:
+            if os.path.isfile(p) and os.path.getmtime(p) >= (start or 0) / 1000 - 5:
+                found.append((os.path.getmtime(p), p))
+        except (OSError, ValueError):
+            pass
+    return max(found)[1] if found else None
+
+
 URL = None
 
 
@@ -750,18 +786,11 @@ def main():
         out(context(s["transcript"]) if s.get("transcript") else {"none": True})
     if mode == "shell":
         info = find_shell(s, arg)
-        log = []
-        if info.get("path"):
-            try:
-                with open(info["path"], "rb") as f:
-                    f.seek(0, 2)
-                    end = f.tell()
-                    f.seek(max(0, end - 24 * 1024))
-                    log = f.read().decode("utf-8", "replace").split("\n")
-                    if end > 24 * 1024:
-                        log = log[1:]
-            except OSError:
-                pass
+        log = (tail_text(info["path"]) if info.get("path") else None) or []
+        # Nothing of its own: its output may go to a file.
+        if not any(l.strip() for l in log) and info.get("command"):
+            info["file"] = redirected(info["command"], cwd, info["start"])
+            log = (tail_text(info["file"]) if info["file"] else None) or []
         info["log"] = [l[:400] for l in log[-300:]]
         out(info)
     out({"error": "mode"})

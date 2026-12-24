@@ -209,6 +209,7 @@ Top to bottom:
   - `~/.claude/sessions/<foreground pid>.json` for the session id;
   - `~/.claude/projects/*/<session>.jsonl` and `<session>/subagents/agent-*.jsonl` (+ `.meta.json`: description, agentType, finished);
   - `/tmp/claude-<uid>/*/*/tasks/<shell id>.output` for shell output. A shell's command is found by grepping the transcripts for its id, including `call-started` lines.
+  - the file such a command sends its output to (`> run.log 2>&1`), when its own output is empty: only if it was written since the shell started and is text (`redirected` in `probe.py`; `file` in the answer).
 - Modes:
   - `summary` every 3s;
   - `steps` every 2.5s for the selected agent; it answers `{same: true}` while the file size is unchanged;
@@ -270,6 +271,8 @@ Top to bottom:
 **While it works.** The same `hc read`, once a second for the selected agent, gives the line over Claude Code's input box (`statusLine` in `prompt.js`): a glyph, `Forming…`, and the time and tokens in brackets. It shows in a 28px row under the steps.
 - The lowest line with such a glyph counts. One without `…` is a finished turn (`✻ Churned for 5s`), so there is nothing to show.
 - Until the first read, for 4s after a send, and for subagents: Thinking…, or Working… when the last step is running.
+- Herdr also says `working` when Claude Code's turn is over but a shell or subagent it started goes on; the report's `msg` is then "1 shell still running". Treat that as done (`leftover`): no Stop, no queue. Its shells are 28px rows above that line (three at most, then "2 more in its room"); with none, for a subagent, the line says "Done · 1 agent still running".
+- In `hc get --json`, `records` (shells, subagents) have a `state` each, before the terminal's own `state` and `status.state`. The queue's waiter reads only what follows `"status":`.
 - These reads don't open the dialog window: right after Close the screen can still show the old dialog.
 
 **Shell commands.** `hc send <addr> "! <command>"` runs it in Claude Code's shell mode (several lines too). The box shows the mode whenever its text starts with `!`, for Claude Code only and not while it asks.
